@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+*_Attendance_*.csv
+*_Attendance_*.pdf
