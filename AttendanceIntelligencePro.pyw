@@ -41,6 +41,25 @@ except ImportError as exc:
     REPORTLAB_IMPORT_ERROR = str(exc)
 
 
+def ensure_reportlab() -> bool:
+    """Dynamically load or reload ReportLab if installed after app startup."""
+    global REPORTLAB_AVAILABLE, REPORTLAB_IMPORT_ERROR, colors, A4, pdf_canvas
+    if REPORTLAB_AVAILABLE:
+        return True
+    try:
+        from reportlab.lib import colors as _colors
+        from reportlab.lib.pagesizes import A4 as _A4
+        from reportlab.pdfgen import canvas as _pdf_canvas
+        colors, A4, pdf_canvas = _colors, _A4, _pdf_canvas
+        REPORTLAB_AVAILABLE = True
+        REPORTLAB_IMPORT_ERROR = ""
+        return True
+    except ImportError as exc:
+        REPORTLAB_AVAILABLE = False
+        REPORTLAB_IMPORT_ERROR = str(exc)
+        return False
+
+
 APP_NAME = "Attendance Intelligence Pro"
 APP_VERSION = "4.4"
 
@@ -1147,7 +1166,12 @@ class AttendanceApp:
         self.root.configure(bg=BG)
 
         self.files = []
-        self.output_dir = None
+        app_dir = Path(__file__).resolve().parent
+        default_export_dir = app_dir / "export"
+        self.output_dir = default_export_dir if default_export_dir.exists() else None
+        self.output_path_var = tk.StringVar(
+            value=str(self.output_dir) if self.output_dir else "Each source file's folder"
+        )
         self.month_var = tk.StringVar(value="")
         self.month_var.trace_add("write", lambda *_: self._render_preview())
         self.format_var = tk.StringVar(value=DEFAULT_EXPORT_FORMAT)
@@ -1356,7 +1380,6 @@ class AttendanceApp:
         self.month_entry = ttk.Entry(settings, textvariable=self.month_var, width=13)
         self.month_entry.grid(row=1, column=1, sticky="w", pady=(0, 6))
         tk.Label(settings, text="Auto-detected in Excel reports; enter YYYY-MM only when a CSV has no period. Dates export as DD-MM-YY.", bg=CARD, fg=MUTED, font=("Segoe UI", 8)).grid(row=1, column=2, sticky="w", padx=10, pady=(0, 6))
-        self.output_path_var = tk.StringVar(value="Each source file's folder")
         tk.Label(settings, text="OUTPUT FOLDER", bg=CARD, fg=MUTED, font=("Segoe UI", 9, "bold")).grid(row=2, column=0, sticky="w", padx=(13, 5), pady=(0, 6))
         tk.Label(settings, textvariable=self.output_path_var, bg=CARD, fg=GREEN, font=("Segoe UI", 9), anchor="w").grid(row=2, column=1, columnspan=2, sticky="ew", padx=(0, 8), pady=(0, 6))
         self._button(settings, "Choose Folder", self._choose_output, "Secondary.TButton").grid(row=2, column=3, sticky="e", padx=13, pady=(0, 6))
@@ -1702,13 +1725,33 @@ class AttendanceApp:
         if not self.preview_data:
             messagebox.showwarning(APP_NAME, "Run ANALYZE & PREVIEW successfully before exporting.")
             return
-        if not REPORTLAB_AVAILABLE:
-            messagebox.showerror(
-                "PDF component missing",
-                "The PDF exporter requires ReportLab. Close the app and run the supplied Run_Attendance_Intelligence_v4_4.bat launcher. It will install ReportLab automatically.\n\n"
-                f"Details: {REPORTLAB_IMPORT_ERROR}"
+        if not REPORTLAB_AVAILABLE and not ensure_reportlab():
+            answer = messagebox.askyesno(
+                "PDF Support Required",
+                "PDF generation requires ReportLab.\n\n"
+                "Would you like to install it automatically now via pip?"
             )
-            return
+            if answer:
+                self._log("Installing ReportLab via pip...", "info")
+                try:
+                    import subprocess
+                    subprocess.run(
+                        [sys.executable, "-m", "pip", "install", "--user", "reportlab"],
+                        capture_output=True, text=True, check=True
+                    )
+                    if ensure_reportlab():
+                        self._log("ReportLab installed and loaded successfully!", "success")
+                    else:
+                        raise RuntimeError("ReportLab installed but could not be imported.")
+                except Exception as exc:
+                    messagebox.showerror(
+                        "Installation Failed",
+                        f"Could not install ReportLab automatically:\n{exc}\n\n"
+                        f"Run manually: {sys.executable} -m pip install reportlab"
+                    )
+                    return
+            else:
+                return
 
         month_text = self.month_var.get().strip()
         format_mode = self.format_var.get()

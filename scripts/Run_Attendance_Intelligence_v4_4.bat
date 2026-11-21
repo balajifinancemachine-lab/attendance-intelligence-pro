@@ -22,8 +22,13 @@ if errorlevel 1 (
     if errorlevel 1 goto :install_failed
 )
 
-echo Starting Attendance Intelligence Pro v4.4...
-%PYTHON_CMD% attendance_intelligence_pro_v4_4.py
+echo Starting Attendance Intelligence Pro...
+if exist "..\AttendanceIntelligencePro.pyw" (
+    set "APP_TARGET=..\AttendanceIntelligencePro.pyw"
+) else (
+    set "APP_TARGET=AttendanceIntelligencePro.pyw"
+)
+%PYTHON_CMD% "%APP_TARGET%"
 set "APP_EXIT=%ERRORLEVEL%"
 if not "%APP_EXIT%"=="0" (
     echo.
