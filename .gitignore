@@ -1,4 +1,10 @@
 __pycache__/
 *.pyc
+*.log
+*.db-wal
+*.db-shm
 *_Attendance_*.csv
 *_Attendance_*.pdf
+DailyAttendance_*
+.serena/
+*.db
