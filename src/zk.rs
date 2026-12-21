@@ -383,7 +383,7 @@ fn sync_device_detailed(
 
     let mut users: Vec<(String, String)> = Vec::new();
     let raw_u = read_zk_bulk(&mut stream, sess, &mut rep, 9, b"\x05").unwrap_or_default();
-    for chunk in raw_u.chunks_exact(72) {
+    for chunk in raw_u.as_chunks::<72>().0 {
         // <HB8s24sIB8s24s: uname at 11..35, uid at 48..72
         let uname = decode_text(&chunk[11..35]);
         let pin = decode_text(&chunk[48..72]);
@@ -402,8 +402,8 @@ fn sync_device_detailed(
     let mut records: Vec<(String, String)> = Vec::new();
     let raw_a = read_zk_bulk(&mut stream, sess, &mut rep, 13, &[]).unwrap_or_default();
     if !raw_a.is_empty() {
-        if raw_a.len() % 40 == 0 {
-            for chunk in raw_a.chunks_exact(40) {
+        if raw_a.len().is_multiple_of(40) {
+            for chunk in raw_a.as_chunks::<40>().0 {
                 // <H24sBI4s: uid_b at 2..26, ts at 27..31
                 let pin = decode_text(&chunk[2..26]);
                 let ts = u32::from_le_bytes([chunk[27], chunk[28], chunk[29], chunk[30]]);
@@ -413,8 +413,8 @@ fn sync_device_detailed(
                     }
                 }
             }
-        } else if raw_a.len() % 16 == 0 {
-            for chunk in raw_a.chunks_exact(16) {
+        } else if raw_a.len().is_multiple_of(16) {
+            for chunk in raw_a.as_chunks::<16>().0 {
                 // <IIBB: uid at 0..4, ts at 4..8
                 let uid = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                 let ts = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
@@ -424,8 +424,8 @@ fn sync_device_detailed(
                     }
                 }
             }
-        } else if raw_a.len() % 8 == 0 {
-            for chunk in raw_a.chunks_exact(8) {
+        } else if raw_a.len().is_multiple_of(8) {
+            for chunk in raw_a.as_chunks::<8>().0 {
                 // <HHI: uid at 0..2, ts at 4..8
                 let uid = u16::from_le_bytes([chunk[0], chunk[1]]);
                 let ts = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);

@@ -597,6 +597,7 @@ fn draw_filled_round_rect(
     draw_filled_circle_mut(img, (x + w - r - 1, y_top + h - r - 1), r, color);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_text_baseline(
     img: &mut RgbImage,
     color: Rgb<u8>,
