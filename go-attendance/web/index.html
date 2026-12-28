@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Attendance Register Pro — Pure Go</title>
+<style>
+  :root{ --bg:#f1f5f9; --panel:#fff; --panel2:#f8fafc; --text:#0f172a; --muted:#64748b; --border:#e2e8f0; --accent:#059669; --shadow:0 10px 30px rgba(15,23,42,.08); }
+  [data-theme="dark"]{ --bg:#07110e; --panel:#0f1d18; --panel2:#152922; --text:#ecfdf5; --muted:#94a3b8; --border:#1f3830; --accent:#10b981; --shadow:0 14px 36px rgba(0,0,0,.5); }
+  *{ box-sizing:border-box; } body{ margin:0; font-family:"Segoe UI",system-ui,sans-serif; background:var(--bg); color:var(--text); }
+  .shell{ display:grid; grid-template-columns:230px 1fr; min-height:100vh; }
+  @media(max-width:860px){ .shell{ grid-template-columns:1fr; } }
+  .side{ background:var(--panel); border-right:1px solid var(--border); padding:18px; display:flex; flex-direction:column; gap:8px; }
+  .logo{ width:40px; height:40px; border-radius:12px; background:linear-gradient(135deg,#059669,#0ea5e9); color:#fff; font-weight:800; display:grid; place-items:center; }
+  .nav{ padding:9px 12px; border-radius:10px; border:none; background:transparent; color:var(--text); font-weight:600; text-align:left; cursor:pointer; }
+  .nav.active,.nav:hover{ background:var(--panel2); color:var(--accent); }
+  .main{ padding:22px; overflow:auto; }
+  .stats{ display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; margin-bottom:16px; }
+  .stat{ background:var(--panel); border:1px solid var(--border); border-radius:14px; padding:14px; }
+  .stat b{ display:block; font-size:24px; margin-top:4px; }
+  .card{ background:var(--panel); border:1px solid var(--border); border-radius:16px; padding:16px; box-shadow:var(--shadow); margin-bottom:14px; }
+  .row{ display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .btn{ border:1px solid var(--border); background:var(--panel2); color:var(--text); padding:8px 13px; border-radius:9px; font-weight:600; font-size:12.5px; cursor:pointer; }
+  .btn.primary{ background:var(--accent); color:#052e16; border:none; }
+  input{ padding:8px 11px; border-radius:9px; border:1px solid var(--border); background:var(--panel2); color:var(--text); font-size:13px; }
+  table{ width:100%; border-collapse:collapse; font-size:13px; }
+  th,td{ text-align:left; padding:9px; border-bottom:1px solid var(--border); }
+  pre{ background:var(--panel2); border:1px solid var(--border); border-radius:12px; padding:12px; font-size:12px; max-height:380px; overflow:auto; }
+  .sub{ font-size:12px; color:var(--muted); }
+  .tab{ display:none; } .tab.active{ display:block; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="row"><div class="logo">AR</div><div><b>Attendance Pro</b><div class="sub">Pure Go Engine</div></div></div>
+    <button class="nav active" onclick="tab('summary',this)">Monthly Summary</button>
+    <button class="nav" onclick="tab('punches',this);loadPunches()">Raw Punches</button>
+    <button class="nav" onclick="tab('settings',this);loadCfg()">Settings</button>
+    <div style="margin-top:auto;display:flex;gap:8px">
+      <button class="btn" style="flex:1" onclick="document.documentElement.dataset.theme=document.documentElement.dataset.theme==='dark'?'light':'dark'">Theme</button>
+      <button class="btn" onclick="fetch('/api/shutdown',{method:'POST'}).then(()=>window.close())">Quit</button>
+    </div>
+  </aside>
+  <main class="main">
+    <div class="stats">
+      <div class="stat"><div class="sub">Employees</div><b id="sEmp">-</b></div>
+      <div class="stat"><div class="sub">Total Punches</div><b id="sTx">-</b></div>
+      <div class="stat"><div class="sub">Devices</div><b id="sDev">-</b></div>
+    </div>
+    <section id="tab-summary" class="tab active">
+      <div class="card">
+        <div class="row" style="margin-bottom:10px">
+          <input type="month" id="ym" onchange="loadSummary()">
+          <button class="btn primary" onclick="loadSummary()">Load Month</button>
+        </div>
+        <table><thead><tr><th>Code</th><th>Name</th><th>Days Present</th><th>Punches</th></tr></thead><tbody id="sumRows"></tbody></table>
+      </div>
+    </section>
+    <section id="tab-punches" class="tab">
+      <div class="card">
+        <b>Latest 150 Punches</b>
+        <table><thead><tr><th>Code</th><th>Name</th><th>Punch Time</th><th>Device SN</th></tr></thead><tbody id="pRows"></tbody></table>
+      </div>
+    </section>
+    <section id="tab-settings" class="tab">
+      <div class="card"><b>attendance_config.json</b><pre id="cfgOut">Loading...</pre></div>
+    </section>
+  </main>
+</div>
+<script>
+function tab(n,b){ document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active')); document.querySelectorAll('.nav').forEach(x=>x.classList.remove('active')); document.getElementById('tab-'+n).classList.add('active'); b.classList.add('active'); }
+async function loadStats(){
+  const j = await (await fetch('/api/stats')).json();
+  document.getElementById('sEmp').textContent = j.employees ?? 0;
+  document.getElementById('sTx').textContent = j.transactions ?? 0;
+  document.getElementById('sDev').textContent = j.devices ?? 0;
+}
+async function loadSummary(){
+  const ym = document.getElementById('ym').value;
+  const j = await (await fetch('/api/summary?month='+encodeURIComponent(ym))).json();
+  document.getElementById('sumRows').innerHTML = (j.rows||[]).map(r=>`<tr><td><code>${r.emp_code}</code></td><td><b>${r.name}</b></td><td>${r.days_present}</td><td>${r.punches}</td></tr>`).join('') || '<tr><td colspan="4" class="sub">No records.</td></tr>';
+}
+async function loadPunches(){
+  const j = await (await fetch('/api/punches')).json();
+  document.getElementById('pRows').innerHTML = (j.rows||[]).map(r=>`<tr><td><code>${r.emp_code}</code></td><td>${r.name}</td><td>${r.punch_time}</td><td><code>${r.sn}</code></td></tr>`).join('');
+}
+async function loadCfg(){
+  const j = await (await fetch('/api/config')).json();
+  document.getElementById('cfgOut').textContent = JSON.stringify(j, null, 2);
+}
+document.getElementById('ym').value = new Date().toISOString().slice(0,7);
+loadStats();
+loadSummary();
+</script>
+</body>
+</html>
