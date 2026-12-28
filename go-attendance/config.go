@@ -129,6 +129,7 @@ func loadConfig(root string) AppConfig {
 	if strings.TrimSpace(cfg.ExportDir) == "" {
 		cfg.ExportDir = filepath.Join(root, "export")
 	}
+	seedPGFromINI(&cfg)
 	return cfg
 }
 

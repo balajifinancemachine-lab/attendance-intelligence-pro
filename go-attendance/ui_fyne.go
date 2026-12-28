@@ -163,8 +163,23 @@ func runAttendanceFyneGUI(root string, db *sql.DB) {
 		}
 	})
 	expMonthBtn.Importance = widget.HighImportance
+	expXlsxBtn := widget.NewButton("Export Excel (.xlsx)", func() {
+		y, m, ok := parseYearMonth(monthEntry.Text)
+		if !ok {
+			statusLbl.SetText("Invalid YYYY-MM")
+			return
+		}
+		cfg := loadConfig(root)
+		rep := buildMonthlyReport(db, y, m)
+		p, err := exportMonthlyAllStaffXLSX(cfg, root, rep, "")
+		if err != nil {
+			statusLbl.SetText("XLSX Error: " + err.Error())
+		} else {
+			statusLbl.SetText("Saved " + p)
+		}
+	})
 	monthTab := container.NewBorder(
-		container.NewHBox(widget.NewLabel("Month (YYYY-MM):"), monthEntry, widget.NewButton("Load", loadMonth), expMonthBtn),
+		container.NewHBox(widget.NewLabel("Month (YYYY-MM):"), monthEntry, widget.NewButton("Load", loadMonth), expMonthBtn, expXlsxBtn),
 		nil, nil, nil, monthView,
 	)
 

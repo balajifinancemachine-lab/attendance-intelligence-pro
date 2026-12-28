@@ -170,6 +170,24 @@ func buildMux(root string, db *sql.DB) *http.ServeMux {
 		writeJSON(w, 200, map[string]any{"ok": true, "file": outPath, "pages": pages})
 	})
 
+	mux.HandleFunc("/api/export/xlsx", func(w http.ResponseWriter, r *http.Request) {
+		now := time.Now()
+		y, _ := strconv.Atoi(r.URL.Query().Get("year"))
+		m, _ := strconv.Atoi(r.URL.Query().Get("month"))
+		if y < 2000 || m < 1 || m > 12 {
+			prev := now.AddDate(0, -1, 0)
+			y, m = prev.Year(), int(prev.Month())
+		}
+		cfg := loadConfig(root)
+		rep := buildMonthlyReport(db, y, m)
+		outPath, err := exportMonthlyAllStaffXLSX(cfg, root, rep, "")
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "file": outPath})
+	})
+
 	mux.HandleFunc("/api/export/daily", func(w http.ResponseWriter, r *http.Request) {
 		ds := strings.TrimSpace(r.URL.Query().Get("date"))
 		d := time.Now()

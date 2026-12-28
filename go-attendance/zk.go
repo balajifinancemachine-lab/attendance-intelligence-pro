@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strconv"
 	"time"
 )
 
@@ -100,7 +101,7 @@ func decodeZKTime(val uint32) (time.Time, bool) {
 }
 
 func zkConnect(ip string, port int, commkey uint32, timeout time.Duration) (net.Conn, uint16, uint16, error) {
-	addr := fmt.Sprintf("%s:%d", ip, port)
+	addr := net.JoinHostPort(ip, strconv.Itoa(port))
 	conn, err := net.DialTimeout("tcp", addr, timeout)
 	if err != nil {
 		return nil, 0, 0, err
