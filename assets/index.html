@@ -1083,8 +1083,9 @@
   .field-hint { font-size: 11px; color: var(--muted); }
   .field-err { font-size: 11px; color: var(--coral); font-weight: 600; display: none; }
   .field-err.show { display: block; }
-  .form-inline { display: flex; gap: 8px; align-items: center; width: 100%; }
-  .form-inline input { flex: 1; min-width: 0; }
+  .form-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; width: 100%; min-width: 0; }
+  .form-inline input { flex: 1 1 120px; min-width: 96px; }
+  .settings-grid .card { min-width: 0; overflow: hidden; }
 
   .settings-actions {
     display: flex;
@@ -1666,21 +1667,33 @@
                 <span class="field-err" id="err-sched-time">Use 24h HH:MM format (e.g. 23:55).</span>
               </div>
             </div>
+          </div>
+
+          <div class="card">
+            <h3 class="form-group-title"><span class="title-dot" style="background:var(--indigo);"></span>Monthly PDF Report &amp; Task Scheduler (1st)</h3>
             <div class="form-row">
               <label for="s-monthly-time">Monthly PDF Time (1st)</label>
               <div class="field-col">
-                <div class="form-inline">
-                  <input type="text" id="s-monthly-time" placeholder="06:00" />
-                  <button class="btn" id="btn-monthly-sched">Install Monthly Task</button>
-                  <button class="btn btn-emerald" id="btn-run-monthly">Send Last Month PDF Now</button>
-                </div>
+                <input type="text" id="s-monthly-time" placeholder="06:00" />
+                <span class="field-hint">Runs automatically on the 1st of every month (24h HH:MM).</span>
                 <span class="field-err" id="err-monthly-time">Use 24h HH:MM format (e.g. 06:00).</span>
               </div>
             </div>
             <div class="form-row">
               <label for="s-monthly-caption">Monthly PDF Caption</label>
               <div class="field-col">
-                <input type="text" id="s-monthly-caption" placeholder="Monthly Attendance Register (All Staff) - {month}" />
+                <textarea id="s-monthly-caption" rows="2" placeholder="Monthly Attendance Register (All Staff) - {month}"></textarea>
+                <span class="field-hint">Use <code>{month}</code> placeholder (e.g. 2026-11).</span>
+              </div>
+            </div>
+            <div class="form-row">
+              <label>Task Actions</label>
+              <div class="field-col">
+                <div class="form-inline">
+                  <button class="btn" id="btn-monthly-sched">Install / Update Monthly Task</button>
+                  <button class="btn btn-emerald" id="btn-run-monthly">Send Last Month PDF Now</button>
+                </div>
+                <span class="field-hint">Uses the WhatsApp Phones list in Daily WhatsApp &amp; sends via wa-bridge (127.0.0.1:8769).</span>
               </div>
             </div>
           </div>
