@@ -26,3 +26,17 @@ func TestDefaultConfig(t *testing.T) {
 		t.Fatalf("unexpected schedules: daily=%s monthly=%s", cfg.DailyScheduleTime, cfg.MonthlyScheduleTime)
 	}
 }
+
+func TestZKHelpers(t *testing.T) {
+	k := makeCommKey(0, 1234, 50)
+	if k == [4]byte{0, 0, 0, 0} {
+		t.Fatalf("expected non-zero commkey")
+	}
+	pkt := createZKPacket(1000, 0, 0, nil)
+	if len(pkt) != 16 || pkt[0] != 0x50 || pkt[1] != 0x50 {
+		t.Fatalf("invalid zk packet header: %v", pkt)
+	}
+	if _, ok := decodeZKTime(0); ok {
+		t.Fatalf("expected ok=false for zero zk time")
+	}
+}

@@ -134,6 +134,23 @@ func buildMux(root string, db *sql.DB) *http.ServeMux {
 		writeJSON(w, 200, map[string]any{"ok": true, "scheduler": getSchedulerStatus()})
 	})
 
+	mux.HandleFunc("/api/sync", func(w http.ResponseWriter, r *http.Request) {
+		cfg := loadConfig(root)
+		res := syncAllSources(cfg, db)
+		appendAttendanceLog(root, fmt.Sprintf("Sync complete: pg_emps=%d pg_new=%d zk_online=%d/%d", res.PgEmps, res.PgNew, res.ZKOnline, res.ZKChecked))
+		writeJSON(w, 200, res)
+	})
+
+	mux.HandleFunc("/api/pg-test", func(w http.ResponseWriter, r *http.Request) {
+		cfg := loadConfig(root)
+		msg, err := testPGConnection(cfg)
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "message": msg})
+	})
+
 	mux.HandleFunc("/api/export/monthly", func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		y, _ := strconv.Atoi(r.URL.Query().Get("year"))

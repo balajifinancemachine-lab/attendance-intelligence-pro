@@ -66,6 +66,7 @@ func main() {
 	cfg := loadConfig(root)
 
 	if *dailyReport {
+		_ = syncAllSources(cfg, db)
 		target := time.Now()
 		if strings.TrimSpace(*dateStr) != "" {
 			t, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(*dateStr), time.Local)
@@ -114,6 +115,7 @@ func main() {
 	}
 
 	if *monthlyReport {
+		_ = syncAllSources(cfg, db)
 		now := time.Now()
 		prev := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.Local).AddDate(0, -1, 0)
 		y, m := prev.Year(), int(prev.Month())
