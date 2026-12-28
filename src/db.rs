@@ -273,6 +273,9 @@ pub fn get_available_months(cfg: &AppConfig) -> Result<Vec<(i32, u32)>> {
 }
 
 pub fn fetch_monthly_report(cfg: &AppConfig, year: i32, month: u32) -> Result<MonthlyReportData> {
+    if !(1..=12).contains(&month) {
+        anyhow::bail!("Invalid month {month}: expected 1..=12");
+    }
     if cfg.source_mode == "biotime" {
         return crate::pg::fetch_monthly_report_pg(cfg, year, month);
     }
@@ -344,6 +347,9 @@ pub fn fetch_raw_punches(
     month: u32,
     emp_code: &str,
 ) -> Result<Vec<RawPunch>> {
+    if !(1..=12).contains(&month) {
+        anyhow::bail!("Invalid month {month}: expected 1..=12");
+    }
     if cfg.source_mode == "biotime" {
         return crate::pg::fetch_raw_punches_pg(cfg, year, month, emp_code);
     }

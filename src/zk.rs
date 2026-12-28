@@ -121,14 +121,21 @@ fn decode_text(raw: &[u8]) -> String {
     }
 }
 
-fn zk_connect(ip: &str, port: u16, commkey: u32, timeout: Duration) -> Result<(TcpStream, u16, u16)> {
+fn zk_connect_with_timeouts(
+    ip: &str,
+    port: u16,
+    commkey: u32,
+    connect_timeout: Duration,
+    io_timeout: Duration,
+) -> Result<(TcpStream, u16, u16)> {
     let addr: SocketAddr = format!("{ip}:{port}")
         .parse()
         .with_context(|| format!("Invalid address {ip}:{port}"))?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+    let mut stream = TcpStream::connect_timeout(&addr, connect_timeout)
         .with_context(|| format!("Connect failed to {ip}:{port}"))?;
-    stream.set_read_timeout(Some(timeout))?;
-    stream.set_write_timeout(Some(timeout))?;
+    let _ = stream.set_nodelay(true);
+    stream.set_read_timeout(Some(io_timeout))?;
+    stream.set_write_timeout(Some(io_timeout))?;
 
     stream.write_all(&create_zk_packet(1000, 0, 0, &[]))?;
     let (mut cmd, mut sess, mut rep, _) = recv_zk_packet(&mut stream)?;
@@ -147,6 +154,10 @@ fn zk_connect(ip: &str, port: u16, commkey: u32, timeout: Duration) -> Result<(T
     Ok((stream, sess, rep))
 }
 
+fn zk_connect(ip: &str, port: u16, commkey: u32, timeout: Duration) -> Result<(TcpStream, u16, u16)> {
+    zk_connect_with_timeouts(ip, port, commkey, timeout, timeout)
+}
+
 fn get_opt(stream: &mut TcpStream, sess: u16, rep: &mut u16, opt_name: &[u8]) -> Result<String> {
     *rep = rep.wrapping_add(1);
     stream.write_all(&create_zk_packet(11, sess, *rep, opt_name))?;
@@ -160,13 +171,15 @@ fn get_opt(stream: &mut TcpStream, sess: u16, rep: &mut u16, opt_name: &[u8]) ->
 }
 
 pub fn probe_zk_device(ip: &str, port: u16, commkey: u32) -> Result<SavedDevice> {
-    let addr: SocketAddr = format!("{ip}:{port}")
-        .parse()
-        .with_context(|| format!("Invalid address {ip}:{port}"))?;
-    // Quick TCP reachability check matching Python's 600ms connect probe
-    let _probe = TcpStream::connect_timeout(&addr, Duration::from_millis(600))?;
-
-    let (mut stream, sess, mut rep) = zk_connect(ip, port, commkey, Duration::from_secs(3))?;
+    // Single-socket handshake with short connect timeout avoids confusing single-session firmware
+    // and cuts discovery latency in half compared to connect-drop-reconnect.
+    let (mut stream, sess, mut rep) = zk_connect_with_timeouts(
+        ip,
+        port,
+        commkey,
+        Duration::from_millis(500),
+        Duration::from_millis(2500),
+    )?;
     let sn_raw = get_opt(&mut stream, sess, &mut rep, b"~SerialNumber\x00").unwrap_or_default();
     let sn = if sn_raw.is_empty() {
         format!("ZK-{ip}")
@@ -212,9 +225,67 @@ pub fn probe_zk_device(ip: &str, port: u16, commkey: u32) -> Result<SavedDevice>
     })
 }
 
+fn is_private_lan_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    // RFC1918 private LAN ranges only (skip loopback, APIPA 169.254.x.x, TUN/benchmark 198.18.x.x).
+    (o[0] == 192 && o[1] == 168)
+        || o[0] == 10
+        || (o[0] == 172 && (16..=31).contains(&o[1]))
+}
+
 fn is_usable_ipv4(ip: Ipv4Addr) -> bool {
-    let octets = ip.octets();
-    octets[0] != 127 && !(octets[0] == 169 && octets[1] == 254) && !ip.is_unspecified()
+    let o = ip.octets();
+    o[0] != 127
+        && !(o[0] == 169 && o[1] == 254)
+        && !(o[0] == 198 && (o[1] == 18 || o[1] == 19))
+        && !ip.is_unspecified()
+        && !ip.is_multicast()
+        && !ip.is_broadcast()
+}
+
+fn parse_ipv4_from_line(line: &str) -> Option<Ipv4Addr> {
+    // Locale-independent IPv4 extraction from `ipconfig` / `arp -a` lines.
+    for token in line.split(|c: char| !c.is_ascii_digit() && c != '.') {
+        if token.len() < 7 {
+            continue;
+        }
+        if let Ok(v4) = token.parse::<Ipv4Addr>() {
+            if is_usable_ipv4(v4) {
+                return Some(v4);
+            }
+        }
+    }
+    None
+}
+
+fn arp_neighbor_ips() -> Vec<String> {
+    let mut out_ips = Vec::new();
+    let mut seen = HashSet::new();
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(out) = Command::new("arp")
+            .arg("-a")
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            for line in text.lines() {
+                if !line.to_ascii_lowercase().contains("dynamic") {
+                    continue;
+                }
+                if let Some(v4) = parse_ipv4_from_line(line) {
+                    if is_private_lan_ipv4(v4) {
+                        let s = v4.to_string();
+                        if seen.insert(s.clone()) {
+                            out_ips.push(s);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out_ips
 }
 
 fn local_subnets() -> Vec<[u8; 3]> {
@@ -239,13 +310,16 @@ fn local_subnets() -> Vec<[u8; 3]> {
         {
             let text = String::from_utf8_lossy(&out.stdout);
             for line in text.lines() {
-                if line.contains("IPv4 Address") {
+                let lower = line.to_ascii_lowercase();
+                if lower.contains("ipv4") || lower.contains("ip address") {
                     if let Some(colon_pos) = line.rfind(':') {
                         let candidate = line[colon_pos + 1..].trim();
                         if let Ok(IpAddr::V4(v4)) = candidate.parse::<IpAddr>() {
                             if is_usable_ipv4(v4) {
                                 ips.insert(v4);
                             }
+                        } else if let Some(v4) = parse_ipv4_from_line(&line[colon_pos + 1..]) {
+                            ips.insert(v4);
                         }
                     }
                 }
@@ -254,14 +328,21 @@ fn local_subnets() -> Vec<[u8; 3]> {
     }
 
     let mut ip_list: Vec<Ipv4Addr> = ips.into_iter().collect();
+    // Prefer RFC1918 LANs (192.168.x.x first, then 172.16-31.x.x, then 10.x.x.x).
+    let has_private = ip_list.iter().any(|ip| is_private_lan_ipv4(*ip));
+    if has_private {
+        ip_list.retain(|ip| is_private_lan_ipv4(*ip));
+    }
     ip_list.sort_by_key(|ip| {
         let o = ip.octets();
         let prio = if o[0] == 192 && o[1] == 168 {
             0u8
-        } else if o[0] == 10 {
+        } else if o[0] == 172 && (16..=31).contains(&o[1]) {
             1u8
-        } else {
+        } else if o[0] == 10 {
             2u8
+        } else {
+            3u8
         };
         (prio, o)
     });
@@ -278,18 +359,83 @@ fn local_subnets() -> Vec<[u8; 3]> {
     nets
 }
 
+fn persist_discovered_devices(devices: &[SavedDevice]) -> Result<()> {
+    if devices.is_empty() {
+        return Ok(());
+    }
+    let mut conn = open_db()?;
+    let tx = conn.transaction()?;
+    for dev in devices {
+        tx.execute(
+            "INSERT INTO devices (sn, ip, name, user_count, log_count)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(sn) DO UPDATE SET
+                 ip = excluded.ip, name = excluded.name,
+                 user_count = excluded.user_count, log_count = excluded.log_count",
+            params![dev.sn, dev.ip, dev.name, dev.user_count, dev.log_count],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 pub fn scan_lan_devices(port: u16, commkey: u32) -> Result<Vec<SavedDevice>> {
+    scan_lan_devices_with_hint(port, commkey, "")
+}
+
+pub fn scan_lan_devices_with_hint(
+    port: u16,
+    commkey: u32,
+    manual_ip: &str,
+) -> Result<Vec<SavedDevice>> {
+    let start = std::time::Instant::now();
+    let mut priority_ips: Vec<String> = Vec::new();
+    let mut seen_ips: HashSet<String> = HashSet::new();
+
+    let push_ip = |ip: String, list: &mut Vec<String>, seen: &mut HashSet<String>| {
+        let trimmed = ip.trim().to_string();
+        if !trimmed.is_empty() && seen.insert(trimmed.clone()) {
+            list.push(trimmed);
+        }
+    };
+
+    // 1. Saved devices from SQLite (highest priority).
+    if let Ok(saved) = get_saved_devices() {
+        for dev in saved {
+            push_ip(dev.ip, &mut priority_ips, &mut seen_ips);
+        }
+    }
+    // 2. Manual device IP hint from settings.
+    if !manual_ip.trim().is_empty() {
+        push_ip(manual_ip.to_string(), &mut priority_ips, &mut seen_ips);
+    }
+    // 3. Dynamic ARP cache neighbors on private LAN subnets.
+    for ip in arp_neighbor_ips() {
+        push_ip(ip, &mut priority_ips, &mut seen_ips);
+    }
+
     let subnets = local_subnets();
-    let mut candidate_ips = Vec::with_capacity(subnets.len() * 254);
-    for prefix in subnets {
+    log::info!(
+        "LAN scan starting: port={}, {} priority candidate(s), {} subnet(s): {:?}",
+        port,
+        priority_ips.len(),
+        subnets.len(),
+        subnets
+    );
+
+    let mut candidate_ips = priority_ips;
+    for prefix in &subnets {
         for host in 1u8..=254u8 {
-            candidate_ips.push(format!("{}.{}.{}.{}", prefix[0], prefix[1], prefix[2], host));
+            let ip = format!("{}.{}.{}.{}", prefix[0], prefix[1], prefix[2], host);
+            if seen_ips.insert(ip.clone()) {
+                candidate_ips.push(ip);
+            }
         }
     }
 
     let next_idx = AtomicUsize::new(0);
     let found = Mutex::new(Vec::new());
-    let worker_count = 64.min(candidate_ips.len().max(1));
+    let worker_count = 96.min(candidate_ips.len().max(1));
 
     std::thread::scope(|s| {
         for _ in 0..worker_count {
@@ -299,6 +445,14 @@ pub fn scan_lan_devices(port: u16, commkey: u32) -> Result<Vec<SavedDevice>> {
                     break;
                 }
                 if let Ok(dev) = probe_zk_device(&candidate_ips[idx], port, commkey) {
+                    log::info!(
+                        "Discovered ZKTeco device: {} ({}) at {} [{} users, {} logs]",
+                        dev.name,
+                        dev.sn,
+                        dev.ip,
+                        dev.user_count,
+                        dev.log_count
+                    );
                     if let Ok(mut guard) = found.lock() {
                         guard.push(dev);
                     }
@@ -307,22 +461,22 @@ pub fn scan_lan_devices(port: u16, commkey: u32) -> Result<Vec<SavedDevice>> {
         }
     });
 
-    let devices = found.into_inner().unwrap_or_default();
-    if !devices.is_empty() {
-        let mut conn = open_db()?;
-        let tx = conn.transaction()?;
-        for dev in &devices {
-            tx.execute(
-                "INSERT INTO devices (sn, ip, name, user_count, log_count)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT(sn) DO UPDATE SET
-                     ip = excluded.ip, name = excluded.name,
-                     user_count = excluded.user_count, log_count = excluded.log_count",
-                params![dev.sn, dev.ip, dev.name, dev.user_count, dev.log_count],
-            )?;
+    // Deduplicate by serial number (in case reachable over multiple routes/interfaces).
+    let mut seen_sn = HashSet::new();
+    let mut devices = Vec::new();
+    for dev in found.into_inner().unwrap_or_default() {
+        if seen_sn.insert(dev.sn.clone()) {
+            devices.push(dev);
         }
-        tx.commit()?;
     }
+
+    persist_discovered_devices(&devices)?;
+    log::info!(
+        "LAN scan finished in {}ms: {} device(s) found across {} candidate IP(s).",
+        start.elapsed().as_millis(),
+        devices.len(),
+        candidate_ips.len()
+    );
 
     Ok(devices)
 }
@@ -339,6 +493,9 @@ fn read_zk_bulk(
     let (rcmd, _, _, rp) = recv_zk_packet(stream)?;
     if rcmd == 1500 && rp.len() >= 4 {
         let sz = u32::from_le_bytes([rp[0], rp[1], rp[2], rp[3]]) as usize;
+        if sz > 16 * 1024 * 1024 {
+            bail!("ZKTeco bulk response too large: {sz} bytes");
+        }
         let mut buf = Vec::with_capacity(sz);
         let mut completed = true;
         while buf.len() < sz {
@@ -513,7 +670,7 @@ pub fn sync_all_sources(cfg: &AppConfig) -> Result<SyncSummary> {
         ips.push(manual_ip.clone());
     }
     if ips.is_empty() {
-        ips = scan_lan_devices(cfg.zk_port, cfg.zk_commkey)?
+        ips = scan_lan_devices_with_hint(cfg.zk_port, cfg.zk_commkey, &manual_ip)?
             .into_iter()
             .map(|d| d.ip)
             .collect();
@@ -546,7 +703,7 @@ pub fn sync_all_sources(cfg: &AppConfig) -> Result<SyncSummary> {
     }
 
     if synced_ok == 0 && failed_saved {
-        if let Ok(scanned) = scan_lan_devices(cfg.zk_port, cfg.zk_commkey) {
+        if let Ok(scanned) = scan_lan_devices_with_hint(cfg.zk_port, cfg.zk_commkey, &manual_ip) {
             for dev in scanned {
                 if !ips.contains(&dev.ip) {
                     match sync_device_detailed(&dev.ip, cfg.zk_port, cfg.zk_commkey) {

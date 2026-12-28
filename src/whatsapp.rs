@@ -1,10 +1,127 @@
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
+
+const WA_BRIDGE_ADDR: &str = "127.0.0.1:8769";
+
+fn http_request_local(
+    method: &str,
+    path: &str,
+    json_body: Option<&str>,
+    timeout: Duration,
+) -> Result<(u16, String)> {
+    let addr: SocketAddr = WA_BRIDGE_ADDR
+        .parse()
+        .context("parse wa-bridge socket address")?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
+        .with_context(|| format!("wa-bridge not reachable at http://{WA_BRIDGE_ADDR}"))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+    let body = json_body.unwrap_or("");
+    let req = if json_body.is_some() {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {WA_BRIDGE_ADDR}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    } else {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {WA_BRIDGE_ADDR}\r\nConnection: close\r\n\r\n"
+        )
+    };
+    stream.write_all(req.as_bytes())?;
+
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw)?;
+    let (head, resp_body) = raw
+        .split_once("\r\n\r\n")
+        .or_else(|| raw.split_once("\n\n"))
+        .unwrap_or((&raw, ""));
+    let status = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    Ok((status, resp_body.to_string()))
+}
+
+fn pick_connected_bridge_account(metrics_json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(metrics_json).ok()?;
+    let accounts = v.get("accounts")?.as_array()?;
+    let mut first_connected: Option<String> = None;
+    for acc in accounts {
+        let connected = acc.get("connected").and_then(|b| b.as_bool()).unwrap_or(false);
+        let id = acc.get("acc_id").and_then(|s| s.as_str()).unwrap_or("").trim();
+        if connected && !id.is_empty() {
+            if id == "acc1" {
+                return Some(id.to_string());
+            }
+            if first_connected.is_none() {
+                first_connected = Some(id.to_string());
+            }
+        }
+    }
+    first_connected
+}
+
+fn send_via_wa_bridge(
+    phone: &str,
+    caption: &str,
+    attachment_paths: &[&Path],
+) -> Result<String> {
+    let (m_status, m_body) = http_request_local("GET", "/metrics", None, Duration::from_secs(5))?;
+    if m_status != 200 {
+        bail!("wa-bridge /metrics returned HTTP {m_status}");
+    }
+    let acc_id = pick_connected_bridge_account(&m_body).ok_or_else(|| {
+        anyhow::anyhow!("wa-bridge is running, but no WhatsApp account is currently connected")
+    })?;
+
+    let send_one = |msg: &str, img: Option<&Path>| -> Result<()> {
+        let mut payload = serde_json::Map::new();
+        payload.insert("phone".to_string(), serde_json::json!(phone));
+        payload.insert("message".to_string(), serde_json::json!(msg));
+        payload.insert("separate_caption".to_string(), serde_json::json!(false));
+        if let Some(p) = img {
+            payload.insert(
+                "image_path".to_string(),
+                serde_json::json!(p.to_string_lossy().to_string()),
+            );
+        }
+        let body = serde_json::to_string(&payload)?;
+        let route = format!("/accounts/{acc_id}/send");
+        let (code, resp) = http_request_local("POST", &route, Some(&body), Duration::from_secs(60))?;
+        let parsed: serde_json::Value = serde_json::from_str(&resp).unwrap_or_default();
+        let ok = parsed.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+        if code == 200 && ok {
+            Ok(())
+        } else {
+            let err = parsed
+                .get("error")
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&resp);
+            bail!("wa-bridge ({acc_id}) send failed (HTTP {code}): {err}");
+        }
+    };
+
+    if attachment_paths.is_empty() {
+        send_one(caption, None)?;
+    } else {
+        for (idx, &fpath) in attachment_paths.iter().enumerate() {
+            let msg = if idx == 0 { caption } else { "" };
+            send_one(msg, Some(fpath))?;
+        }
+    }
+    Ok(acc_id)
+}
 
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT};
@@ -438,56 +555,13 @@ pub fn send_via_whatsapp_app(
         }
     }
 
-    #[cfg(windows)]
-    {
-        let uri = format!(
-            "whatsapp://send?phone={}&text={}",
-            phone,
-            percent_encode(caption)
-        );
-        open_uri(&uri)?;
-        thread::sleep(Duration::from_millis(2000));
-
-        let hwnd = resolve_active_whatsapp_hwnd(12.0)?;
-        log::info!("Using WhatsApp Desktop HWND={} for {}", hwnd, phone);
-        thread::sleep(Duration::from_millis(3500));
-        focus_hwnd(hwnd)?;
-        let (left, top, right, bottom) = get_window_rect(hwnd);
-        if right - left > 300 && bottom - top > 250 {
-            click_at(left + ((right - left) as f64 * 0.65) as i32, bottom - 34);
-        }
-        thread::sleep(Duration::from_millis(500));
-        send_key_enter();
-        thread::sleep(Duration::from_millis(1500));
-
-        for &fpath in attachment_paths {
-            copy_file_to_clipboard(fpath)?;
-            focus_hwnd(hwnd)?;
-            let (left, top, right, bottom) = get_window_rect(hwnd);
-            if right - left > 300 && bottom - top > 250 {
-                click_at(left + ((right - left) as f64 * 0.65) as i32, bottom - 34);
-            }
-            thread::sleep(Duration::from_millis(500));
-            send_keys_ctrl_v();
-            thread::sleep(Duration::from_millis(3000));
-            focus_hwnd(hwnd)?;
-            send_key_enter();
-            thread::sleep(Duration::from_millis(800));
-            if right - left > 300 && bottom - top > 250 {
-                click_at(right - 200, bottom - 115);
-                thread::sleep(Duration::from_millis(300));
-                send_key_enter();
-            }
-            thread::sleep(Duration::from_millis(2000));
-        }
-        Ok(())
-    }
-
-    #[cfg(not(windows))]
-    {
-        let _ = (phone, caption);
-        bail!("WhatsApp Desktop automation is only supported on Windows.")
-    }
+    // Strictly use the lightweight Multi-Device wa-bridge (shared with the WHATSAPP app).
+    // Microsoft Store WhatsApp Desktop is intentionally not used.
+    let acc_id = send_via_wa_bridge(phone, caption, attachment_paths).with_context(|| {
+        "Cannot send via WhatsApp Multi-Device bridge (wa-bridge on http://127.0.0.1:8769). Start the WHATSAPP app/bridge and ensure at least one account is logged in."
+    })?;
+    log::info!("Sent via wa-bridge account '{}' to {}", acc_id, phone);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -505,5 +579,23 @@ mod tests {
     #[test]
     fn test_find_whatsapp_window_no_panic() {
         let _ = find_whatsapp_window();
+    }
+
+    #[test]
+    fn test_pick_connected_bridge_account_prefers_acc1() {
+        let json = r#"{"ok":true,"accounts":[
+            {"acc_id":"acc2","connected":true},
+            {"acc_id":"acc1","connected":true}
+        ]}"#;
+        assert_eq!(pick_connected_bridge_account(json).as_deref(), Some("acc1"));
+
+        let fallback = r#"{"ok":true,"accounts":[
+            {"acc_id":"acc1","connected":false},
+            {"acc_id":"acc3","connected":true}
+        ]}"#;
+        assert_eq!(pick_connected_bridge_account(fallback).as_deref(), Some("acc3"));
+
+        let none = r#"{"ok":true,"accounts":[{"acc_id":"acc1","connected":false}]}"#;
+        assert_eq!(pick_connected_bridge_account(none), None);
     }
 }

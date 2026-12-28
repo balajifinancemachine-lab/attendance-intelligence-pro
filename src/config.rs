@@ -5,11 +5,45 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn base_dir() -> PathBuf {
+    // 1. Prefer the directory containing attendance_config.json near the executable
+    //    (walk up from exe dir so target\release\attendance_register.exe finds project root).
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir_opt = exe.parent();
+        for _ in 0..4 {
+            let Some(dir) = dir_opt else { break };
+            if dir.join("attendance_config.json").exists() {
+                return dir.to_path_buf();
+            }
+            dir_opt = dir.parent();
+        }
+    }
+    // 2. Check current working directory for config or existing DB.
+    if let Ok(cwd) = std::env::current_dir() {
+        if cwd.join("attendance_config.json").exists() || cwd.join("attendance.db").exists() {
+            return cwd;
+        }
+    }
+    // 3. Fallback: walk up from exe looking for attendance.db (skipping target/{debug,release} empty DBs).
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
-            if parent.join("attendance_config.json").exists() || parent.join("attendance.db").exists() {
+            let is_cargo_target = parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("release") || n.eq_ignore_ascii_case("debug"))
+                && parent
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("target"));
+            if !is_cargo_target && parent.join("attendance.db").exists() {
                 return parent.to_path_buf();
             }
+            if is_cargo_target {
+                if let Some(root) = parent.parent().and_then(|p| p.parent()) {
+                    return root.to_path_buf();
+                }
+            }
+            return parent.to_path_buf();
         }
     }
     std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
@@ -88,6 +122,12 @@ fn default_daily_jpg_quality() -> u8 {
 fn default_daily_schedule_time() -> String {
     "23:55".to_string()
 }
+fn default_monthly_schedule_time() -> String {
+    "06:00".to_string()
+}
+fn default_monthly_whatsapp_caption_template() -> String {
+    "Monthly Attendance Register (All Staff) - {month}".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -134,6 +174,10 @@ pub struct AppConfig {
     pub daily_jpg_quality: u8,
     #[serde(default = "default_daily_schedule_time")]
     pub daily_schedule_time: String,
+    #[serde(default = "default_monthly_schedule_time")]
+    pub monthly_schedule_time: String,
+    #[serde(default = "default_monthly_whatsapp_caption_template")]
+    pub monthly_whatsapp_caption_template: String,
 }
 
 impl Default for AppConfig {
@@ -160,6 +204,8 @@ impl Default for AppConfig {
             daily_jpg_dpi: default_daily_jpg_dpi(),
             daily_jpg_quality: default_daily_jpg_quality(),
             daily_schedule_time: default_daily_schedule_time(),
+            monthly_schedule_time: default_monthly_schedule_time(),
+            monthly_whatsapp_caption_template: default_monthly_whatsapp_caption_template(),
         }
     }
 }
@@ -172,7 +218,17 @@ impl AppConfig {
         }
         let p = Path::new(trimmed);
         if p.is_absolute() {
-            p.to_path_buf()
+            if p.exists() || fs::create_dir_all(p).is_ok() {
+                p.to_path_buf()
+            } else {
+                let fallback = base_dir().join("export");
+                log::warn!(
+                    "Configured export_dir '{}' is unavailable on this PC; falling back to '{}'",
+                    p.display(),
+                    fallback.display()
+                );
+                fallback
+            }
         } else {
             base_dir().join(p)
         }

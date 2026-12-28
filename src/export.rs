@@ -60,15 +60,26 @@ struct FontBytes {
 }
 
 fn load_windows_arial_bytes() -> FontBytes {
-    let win_fonts = Path::new(r"C:\Windows\Fonts");
-    let reg_path = win_fonts.join("arial.ttf");
-    let bold_path = win_fonts.join("arialbd.ttf");
-    if reg_path.exists() && bold_path.exists() {
-        if let (Ok(r), Ok(b)) = (fs::read(&reg_path), fs::read(&bold_path)) {
-            return FontBytes {
-                regular: Some(r),
-                bold: Some(b),
-            };
+    let win_dir = std::env::var_os("WINDIR")
+        .or_else(|| std::env::var_os("SystemRoot"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let win_fonts = win_dir.join("Fonts");
+    for (reg_name, bold_name) in [
+        ("arial.ttf", "arialbd.ttf"),
+        ("segoeui.ttf", "segoeuib.ttf"),
+        ("calibri.ttf", "calibrib.ttf"),
+        ("tahoma.ttf", "tahomabd.ttf"),
+    ] {
+        let reg_path = win_fonts.join(reg_name);
+        let bold_path = win_fonts.join(bold_name);
+        if reg_path.exists() && bold_path.exists() {
+            if let (Ok(r), Ok(b)) = (fs::read(&reg_path), fs::read(&bold_path)) {
+                return FontBytes {
+                    regular: Some(r),
+                    bold: Some(b),
+                };
+            }
         }
     }
     FontBytes {

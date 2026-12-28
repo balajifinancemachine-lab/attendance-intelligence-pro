@@ -9,11 +9,13 @@ name = "attendance_register"
 path = "src/main.rs"
 
 [dependencies]
-eframe = "0.31"
+tao = "0.30"
+wry = "0.47"
+base64 = "0.22"
 rusqlite = { version = "0.32", features = ["bundled"] }
 postgres = { version = "0.19", features = ["with-chrono-0_4"] }
 ab_glyph = "0.2"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "ico"] }
 imageproc = "0.25"
 printpdf = "0.7"
 serde = { version = "1", features = ["derive"] }
@@ -22,7 +24,10 @@ clap = { version = "4", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
 configparser = "3"
 anyhow = "1"
-log = "0.4"
+log = { version = "0.4", features = ["std"] }
+
+[build-dependencies]
+winres = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [

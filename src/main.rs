@@ -9,7 +9,7 @@ pub mod ui;
 pub mod whatsapp;
 pub mod zk;
 
-use chrono::{Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate};
 use clap::Parser;
 use config::{load_config, log_path};
 use log::{LevelFilter, Metadata, Record};
@@ -30,15 +30,23 @@ struct Cli {
     #[arg(long)]
     daily_report: bool,
 
+    /// Run monthly sync, all-staff PDF export (last month by default) & WhatsApp send
+    #[arg(long)]
+    monthly_report: bool,
+
     /// Target date YYYY-MM-DD for --daily-report (default: today)
     #[arg(long, default_value = "")]
     date: String,
+
+    /// Target month YYYY-MM for --monthly-report (default: previous month)
+    #[arg(long, default_value = "")]
+    month: String,
 
     /// Comma-separated WhatsApp phone numbers (overrides config)
     #[arg(long, default_value = "")]
     phones: String,
 
-    /// Generate daily A4 JPG without sending via WhatsApp
+    /// Generate report file without sending via WhatsApp
     #[arg(long)]
     no_send: bool,
 }
@@ -187,10 +195,115 @@ fn run_daily_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn previous_year_month(date: NaiveDate) -> (i32, u32) {
+    if date.month() == 1 {
+        (date.year() - 1, 12)
+    } else {
+        (date.year(), date.month() - 1)
+    }
+}
+
+fn parse_year_month(raw: &str) -> Option<(i32, u32)> {
+    let (y_s, m_s) = raw.trim().split_once('-')?;
+    let y: i32 = y_s.parse().ok()?;
+    let m: u32 = m_s.parse().ok()?;
+    if (2000..=2100).contains(&y) && (1..=12).contains(&m) {
+        Some((y, m))
+    } else {
+        None
+    }
+}
+
+fn run_monthly_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
+    let (year, month) = if cli.month.trim().is_empty() {
+        previous_year_month(Local::now().date_naive())
+    } else {
+        match parse_year_month(cli.month.trim()) {
+            Some(ym) => ym,
+            None => {
+                log::error!("Invalid --month '{}' (expected YYYY-MM)", cli.month);
+                eprintln!("Invalid --month '{}' (expected YYYY-MM)", cli.month);
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+
+    let _ = zk::sync_all_sources(cfg);
+
+    let month_key = format!("{year:04}-{month:02}");
+    let pdf_path = cfg
+        .export_path()
+        .join(format!("AllStaff_Attendance_{month_key}.pdf"));
+
+    match export::export_combined_months_pdf(cfg, &[(year, month)], &pdf_path) {
+        Ok(pages) => {
+            log::info!(
+                "Generated monthly all-staff PDF {} ({} page(s))",
+                pdf_path.file_name().unwrap_or_default().to_string_lossy(),
+                pages
+            );
+            println!("PDF: {} ({} pages)", pdf_path.display(), pages);
+        }
+        Err(e) => {
+            log::error!("Monthly report CLI failed generating PDF for {}: {:#}", month_key, e);
+            eprintln!("Failed to generate monthly PDF for {}: {:#}", month_key, e);
+            return ExitCode::FAILURE;
+        }
+    }
+
+    if !cli.no_send {
+        let phones: Vec<String> = if cli.phones.trim().is_empty() {
+            cfg.whatsapp_phones.clone()
+        } else {
+            cli.phones
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        };
+        let month_label = NaiveDate::from_ymd_opt(year, month, 1)
+            .map(|d| d.format("%B %Y").to_string())
+            .unwrap_or_else(|| month_key.clone());
+        let caption = cfg
+            .monthly_whatsapp_caption_template
+            .replace("{month}", &month_label);
+        let mut failures = 0usize;
+
+        for (idx, phone) in phones.iter().enumerate() {
+            match whatsapp::send_via_whatsapp_app(phone, &caption, &[pdf_path.as_path()]) {
+                Ok(()) => {
+                    log::info!("Sent monthly PDF ({}) to WhatsApp {}", month_key, phone);
+                }
+                Err(e) => {
+                    failures += 1;
+                    log::error!(
+                        "Failed sending monthly PDF ({}) to WhatsApp {}: {:#}",
+                        month_key,
+                        phone,
+                        e
+                    );
+                }
+            }
+            if idx + 1 < phones.len() {
+                std::thread::sleep(Duration::from_millis(2500));
+            }
+        }
+        if failures > 0 {
+            return ExitCode::FAILURE;
+        }
+    }
+
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     RotatingFileLogger::init(log_path(), 512 * 1024, 2);
     let cli = Cli::parse();
     let cfg = load_config();
+
+    if cli.monthly_report {
+        return run_monthly_cli(&cli, &cfg);
+    }
 
     if cli.daily_report {
         return run_daily_cli(&cli, &cfg);
@@ -203,5 +316,27 @@ fn main() -> ExitCode {
             eprintln!("GUI error: {:#}", e);
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_previous_year_month_rollover() {
+        let jan = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        assert_eq!(previous_year_month(jan), (2026, 12));
+
+        let mar = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        assert_eq!(previous_year_month(mar), (2027, 2));
+    }
+
+    #[test]
+    fn test_parse_year_month() {
+        assert_eq!(parse_year_month("2026-12"), Some((2026, 12)));
+        assert_eq!(parse_year_month("2026-01"), Some((2026, 1)));
+        assert_eq!(parse_year_month("2026-13"), None);
+        assert_eq!(parse_year_month("invalid"), None);
     }
 }
