@@ -24,3 +24,5 @@ backups/
 data/contacts.txt
 data/ledger.csv
 logs/
+
+*.lnk
