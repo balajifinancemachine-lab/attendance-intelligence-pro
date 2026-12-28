@@ -173,10 +173,11 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	url := fmt.Sprintf("http://127.0.0.1:%d", port)
+	_ = ln.Addr().(*net.TCPAddr).Port
 	if !*noBrowser {
-		go func() { time.Sleep(250 * time.Millisecond); openAppWindow(url) }()
+		go func() { _ = http.Serve(ln, buildMux(root, db)) }()
+		runAttendanceFyneGUI(root, db)
+		return
 	}
 	_ = http.Serve(ln, buildMux(root, db))
 }
