@@ -194,6 +194,8 @@ impl AppState {
             "seed_pg_ini" => self.cmd_seed_pg_ini(&msg, proxy),
             "test_pg" => self.cmd_test_pg(&msg, proxy),
             "install_scheduler" => self.cmd_install_scheduler(&msg, proxy),
+            "install_monthly_scheduler" => self.cmd_install_monthly_scheduler(&msg, proxy),
+            "run_monthly_now" => self.cmd_run_monthly_now(proxy),
             "save_settings" => self.cmd_save_settings(&msg, proxy, window),
             "reset_settings" => self.cmd_reset_settings(proxy, window),
             other => {
@@ -1222,6 +1224,101 @@ impl AppState {
         }
     }
 
+    fn cmd_install_monthly_scheduler(&mut self, msg: &Value, proxy: &EventLoopProxy<UserEvent>) {
+        let sched_time = msg
+            .get("time")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("06:00");
+        if !is_valid_hhmm(sched_time) {
+            self.notify(
+                proxy,
+                "Monthly schedule time must be valid 24-hour HH:MM (00:00–23:59).",
+                true,
+            );
+            return;
+        }
+        let runner_bat = base_dir().join("scripts").join("Run_Monthly_WhatsApp_Report.bat");
+        let task_cmd = if let Ok(exe) = std::env::current_exe() {
+            format!(r#""{}" --monthly-report"#, exe.display())
+        } else if runner_bat.exists() {
+            format!(r#"cmd /c ""{}"""#, runner_bat.display())
+        } else {
+            self.notify(proxy, "Unable to resolve executable path for monthly task.", true);
+            return;
+        };
+        let mut cmd = Command::new("schtasks");
+        cmd.args([
+            "/Create",
+            "/TN",
+            "AttendanceMonthlyWhatsApp1st6AM",
+            "/TR",
+            &task_cmd,
+            "/SC",
+            "MONTHLY",
+            "/D",
+            "1",
+            "/ST",
+            sched_time,
+            "/F",
+        ]);
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        match cmd.output() {
+            Ok(out) if out.status.success() => self.notify(
+                proxy,
+                format!("Scheduled monthly all-staff PDF task (1st at {sched_time}) successfully."),
+                false,
+            ),
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr);
+                let out_s = String::from_utf8_lossy(&out.stdout);
+                let detail = if err.trim().is_empty() { out_s.trim() } else { err.trim() };
+                self.notify(proxy, format!("Monthly Task Scheduler error: {detail}"), true);
+            }
+            Err(e) => self.notify(proxy, format!("Failed running schtasks: {e}"), true),
+        }
+    }
+
+    fn cmd_run_monthly_now(&mut self, proxy: &EventLoopProxy<UserEvent>) {
+        let Ok(exe) = std::env::current_exe() else {
+            self.notify(proxy, "Unable to resolve executable path.", true);
+            return;
+        };
+        let p = proxy.clone();
+        std::thread::spawn(move || {
+            let mut cmd = Command::new(&exe);
+            cmd.arg("--monthly-report").current_dir(base_dir());
+            #[cfg(windows)]
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            match cmd.output() {
+                Ok(out) if out.status.success() => {
+                    let _ = send_js(
+                        &p,
+                        "notify",
+                        json!({ "msg": "Last month's all-staff PDF generated and sent via wa-bridge!", "is_error": false }),
+                    );
+                }
+                Ok(out) => {
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    let _ = send_js(
+                        &p,
+                        "notify",
+                        json!({ "msg": format!("Monthly PDF send failed: {}", err.trim()), "is_error": true }),
+                    );
+                }
+                Err(e) => {
+                    let _ = send_js(
+                        &p,
+                        "notify",
+                        json!({ "msg": format!("Monthly PDF launch error: {e}"), "is_error": true }),
+                    );
+                }
+            }
+        });
+    }
+
     fn cmd_save_settings(
         &mut self,
         msg: &Value,
@@ -1342,6 +1439,14 @@ fn validate_and_normalize_config(c: &mut AppConfig) -> std::result::Result<(), S
     c.daily_schedule_time = non_empty_or(&c.daily_schedule_time, "23:55");
     if !is_valid_hhmm(&c.daily_schedule_time) {
         return Err("Schedule time must be valid 24-hour HH:MM (00:00–23:59).".to_string());
+    }
+    c.monthly_schedule_time = non_empty_or(&c.monthly_schedule_time, "06:00");
+    if !is_valid_hhmm(&c.monthly_schedule_time) {
+        return Err("Monthly schedule time must be valid 24-hour HH:MM (00:00–23:59).".to_string());
+    }
+    if c.monthly_whatsapp_caption_template.trim().is_empty() {
+        c.monthly_whatsapp_caption_template =
+            "Monthly Attendance Register (All Staff) - {month}".to_string();
     }
     Ok(())
 }

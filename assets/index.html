@@ -1657,13 +1657,30 @@
               </div>
             </div>
             <div class="form-row">
-              <label for="s-sched-time">Schedule Time</label>
+              <label for="s-sched-time">Daily Schedule Time</label>
               <div class="field-col">
                 <div class="form-inline">
                   <input type="text" id="s-sched-time" placeholder="23:55" />
                   <button class="btn" id="btn-sched">Install / Update Task</button>
                 </div>
                 <span class="field-err" id="err-sched-time">Use 24h HH:MM format (e.g. 23:55).</span>
+              </div>
+            </div>
+            <div class="form-row">
+              <label for="s-monthly-time">Monthly PDF Time (1st)</label>
+              <div class="field-col">
+                <div class="form-inline">
+                  <input type="text" id="s-monthly-time" placeholder="06:00" />
+                  <button class="btn" id="btn-monthly-sched">Install Monthly Task</button>
+                  <button class="btn btn-emerald" id="btn-run-monthly">Send Last Month PDF Now</button>
+                </div>
+                <span class="field-err" id="err-monthly-time">Use 24h HH:MM format (e.g. 06:00).</span>
+              </div>
+            </div>
+            <div class="form-row">
+              <label for="s-monthly-caption">Monthly PDF Caption</label>
+              <div class="field-col">
+                <input type="text" id="s-monthly-caption" placeholder="Monthly Attendance Register (All Staff) - {month}" />
               </div>
             </div>
           </div>
@@ -2252,6 +2269,8 @@ function loadSettingsIntoForm(c) {
   document.getElementById("s-jpg-dpi").value = c.daily_jpg_dpi || 200;
   document.getElementById("s-jpg-qual").value = c.daily_jpg_quality || 92;
   document.getElementById("s-sched-time").value = c.daily_schedule_time || "23:55";
+  document.getElementById("s-monthly-time").value = c.monthly_schedule_time || "06:00";
+  document.getElementById("s-monthly-caption").value = c.monthly_whatsapp_caption_template || "Monthly Attendance Register (All Staff) - {month}";
   document.getElementById("daily-phones").value = (c.whatsapp_phones || []).join(", ");
 }
 
@@ -2277,7 +2296,9 @@ function readSettingsFromForm() {
     whatsapp_caption_template: document.getElementById("s-wa-caption").value,
     daily_jpg_dpi: parseInt(document.getElementById("s-jpg-dpi").value, 10) || 200,
     daily_jpg_quality: parseInt(document.getElementById("s-jpg-qual").value, 10) || 92,
-    daily_schedule_time: document.getElementById("s-sched-time").value.trim() || "23:55"
+    daily_schedule_time: document.getElementById("s-sched-time").value.trim() || "23:55",
+    monthly_schedule_time: document.getElementById("s-monthly-time").value.trim() || "06:00",
+    monthly_whatsapp_caption_template: document.getElementById("s-monthly-caption").value.trim() || "Monthly Attendance Register (All Staff) - {month}"
   };
 }
 
@@ -2560,6 +2581,20 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
     post("install_scheduler", { time: t });
+  };
+  document.getElementById("btn-monthly-sched").onclick = () => {
+    const t = document.getElementById("s-monthly-time").value.trim();
+    clearValidationErrors();
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) {
+      markInvalid("s-monthly-time", "err-monthly-time");
+      notify("Use 24h HH:MM format (e.g. 06:00).", true, "warn");
+      return;
+    }
+    post("install_monthly_scheduler", { time: t });
+  };
+  document.getElementById("btn-run-monthly").onclick = () => {
+    notify("Generating & sending last month's all-staff PDF via wa-bridge...", false);
+    post("run_monthly_now");
   };
   document.getElementById("btn-save-cfg").onclick = () => {
     if (!validateSettingsForm()) return;

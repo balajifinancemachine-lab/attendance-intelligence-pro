@@ -108,7 +108,11 @@ fn default_export_dir() -> String {
     base_dir().join("export").to_string_lossy().into_owned()
 }
 fn default_whatsapp_phones() -> Vec<String> {
-    vec!["919167298798".to_string(), "918080089009".to_string()]
+    vec![
+        "919167298798".to_string(),
+        "918080089009".to_string(),
+        "919769602020".to_string(),
+    ]
 }
 fn default_whatsapp_caption_template() -> String {
     "Daily Attendance\n{date}".to_string()
