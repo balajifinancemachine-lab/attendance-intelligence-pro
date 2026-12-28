@@ -40,7 +40,7 @@ func (t attTheme) Size(n fyne.ThemeSizeName) float32       { return theme.Defaul
 func runAttendanceFyneGUI(root string, db *sql.DB) {
 	a := app.NewWithID("com.jmd.attendance")
 	isDark := true
-	a.Settings().SetTheme(attTheme{dark: isDark})
+	a.Settings().SetTheme(htmlLikeTheme{dark: isDark})
 
 	w := a.NewWindow("Attendance Register Pro — Native Go (Fyne)")
 	w.Resize(fyne.NewSize(1240, 780))
@@ -50,7 +50,7 @@ func runAttendanceFyneGUI(root string, db *sql.DB) {
 	themeBtn := widget.NewButton("Light Theme", nil)
 	themeBtn.OnTapped = func() {
 		isDark = !isDark
-		a.Settings().SetTheme(attTheme{dark: isDark})
+		a.Settings().SetTheme(htmlLikeTheme{dark: isDark})
 		if isDark {
 			themeBtn.SetText("Light Theme")
 		} else {
@@ -259,7 +259,7 @@ func runAttendanceFyneGUI(root string, db *sql.DB) {
 		container.NewTabItem("Daily Report", dailyTab),
 		container.NewTabItem("WhatsApp & Settings", settingsTab),
 	)
-	tabs.SetTabLocation(container.TabLocationLeading)
+	tabs.SetTabLocation(container.TabLocationTop)
 
 	w.SetContent(container.NewBorder(header, nil, nil, nil, tabs))
 	w.ShowAndRun()
