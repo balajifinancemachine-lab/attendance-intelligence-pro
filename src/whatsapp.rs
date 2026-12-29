@@ -6,6 +6,37 @@ use std::time::Duration;
 
 const WA_BRIDGE_ADDR: &str = "127.0.0.1:8769";
 
+fn read_wa_bridge_token() -> Option<String> {
+    if let Ok(tok) = std::env::var("WA_BRIDGE_TOKEN") {
+        let t = tok.trim().to_string();
+        if !t.is_empty() {
+            return Some(t);
+        }
+    }
+    let candidates = [
+        crate::config::base_dir()
+            .parent()
+            .map(|p| p.join("WHATSAPP").join("data").join(".bridge_token")),
+        std::env::var_os("USERPROFILE").map(|u| {
+            std::path::PathBuf::from(u)
+                .join("Documents")
+                .join("Apps")
+                .join("WHATSAPP")
+                .join("data")
+                .join(".bridge_token")
+        }),
+    ];
+    for cand in candidates.into_iter().flatten() {
+        if let Ok(raw) = std::fs::read_to_string(&cand) {
+            let t = raw.trim().to_string();
+            if !t.is_empty() {
+                return Some(t);
+            }
+        }
+    }
+    None
+}
+
 fn http_request_on_addr(
     addr_str: &str,
     method: &str,
@@ -21,14 +52,17 @@ fn http_request_on_addr(
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
+    let auth_hdr = read_wa_bridge_token()
+        .map(|t| format!("Authorization: Bearer {t}\r\n"))
+        .unwrap_or_default();
     let body = json_body.unwrap_or("");
     let req = if json_body.is_some() {
         format!(
-            "{method} {path} HTTP/1.0\r\nHost: {addr_str}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "{method} {path} HTTP/1.0\r\nHost: {addr_str}\r\n{auth_hdr}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
     } else {
-        format!("{method} {path} HTTP/1.0\r\nHost: {addr_str}\r\nConnection: close\r\n\r\n")
+        format!("{method} {path} HTTP/1.0\r\nHost: {addr_str}\r\n{auth_hdr}Connection: close\r\n\r\n")
     };
     stream.write_all(req.as_bytes())?;
 

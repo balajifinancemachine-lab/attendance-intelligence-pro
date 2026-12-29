@@ -517,11 +517,13 @@ pub fn export_combined_months_pdf(
 }
 
 fn csv_escape(field: &str) -> String {
-    let safe = if field
+    let trimmed = field.trim_start();
+    let needs_quote = trimmed
         .chars()
         .next()
-        .is_some_and(|c| matches!(c, '=' | '@' | '\t' | '\r'))
-    {
+        .is_some_and(|c| matches!(c, '=' | '+' | '@' | '\t' | '\r' | '\n') || (c == '-' && field != "-"))
+        || field.starts_with(['\t', '\r', '\n']);
+    let safe = if needs_quote {
         format!("'{field}")
     } else {
         field.to_string()
@@ -833,7 +835,7 @@ pub fn generate_daily_single_a4(cfg: &AppConfig, target_date: NaiveDate) -> Resu
                 img_rgb(BORDER),
             );
 
-            let text_y = y + ((row_h - font_sz * 0.72) * 0.5).max(4.0);
+            let text_y = y + ((row_h - font_sz * 0.72) * 0.5).max(0.5);
             let disp_name = truncate_text_pt(Some(&bold_font), name, font_sz, col_widths[0] - 22.0);
             draw_text_baseline(
                 &mut img,
@@ -880,14 +882,22 @@ pub fn generate_daily_single_a4(cfg: &AppConfig, target_date: NaiveDate) -> Resu
         );
     }
 
-    let out_file = File::create(&jpg_path)
-        .with_context(|| format!("create {}", jpg_path.display()))?;
+    let tmp_jpg = jpg_path.with_extension("jpg.tmp");
+    let out_file = File::create(&tmp_jpg)
+        .with_context(|| format!("create {}", tmp_jpg.display()))?;
     let mut bw = BufWriter::new(out_file);
     let quality = cfg.daily_jpg_quality.clamp(50, 100);
     let encoder = JpegEncoder::new_with_quality(&mut bw, quality);
     img.write_with_encoder(encoder)
-        .with_context(|| format!("encode JPEG {}", jpg_path.display()))?;
+        .with_context(|| format!("encode JPEG {}", tmp_jpg.display()))?;
     bw.flush()?;
+    if let Ok(inner) = bw.into_inner() {
+        let _ = inner.sync_all();
+    }
+    if fs::rename(&tmp_jpg, &jpg_path).is_err() {
+        let _ = fs::copy(&tmp_jpg, &jpg_path);
+        let _ = fs::remove_file(&tmp_jpg);
+    }
 
     Ok(jpg_path)
 }

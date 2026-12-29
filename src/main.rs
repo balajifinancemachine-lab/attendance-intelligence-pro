@@ -144,13 +144,24 @@ fn run_daily_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
         }
     };
 
+    let mut sync_note = String::new();
     match zk::sync_all_sources(cfg) {
+        Ok(sum) if sum.synced_ok == 0 => {
+            let detail = if sum.errors.is_empty() {
+                "no sources reachable".to_string()
+            } else {
+                sum.errors.join("; ")
+            };
+            log::error!("Daily CLI sync reached 0 sources ({detail}); proceeding with cached data warning.");
+            sync_note = " (cached - sync failed)".to_string();
+        }
         Ok(sum) if !sum.errors.is_empty() => {
             log::warn!("Daily CLI sync completed with {} error(s): {:?}", sum.errors.len(), sum.errors);
         }
         Ok(_) => {}
         Err(e) => {
-            log::warn!("Daily CLI sync failed (using cached data): {:#}", e);
+            log::error!("Daily CLI sync failed (using cached data): {:#}", e);
+            sync_note = " (cached - sync failed)".to_string();
         }
     }
 
@@ -178,7 +189,11 @@ fn run_daily_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
                 .collect()
         };
         let date_formatted = target_date.format("%d-%m-%Y").to_string();
-        let caption = cfg.whatsapp_caption_template.replace("{date}", &date_formatted);
+        let caption = format!(
+            "{}{}",
+            cfg.whatsapp_caption_template.replace("{date}", &date_formatted),
+            sync_note
+        );
         let mut failures = 0usize;
 
         if phones.is_empty() {
@@ -240,13 +255,24 @@ fn run_monthly_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
         }
     };
 
+    let mut sync_note = String::new();
     match zk::sync_all_sources(cfg) {
+        Ok(sum) if sum.synced_ok == 0 => {
+            let detail = if sum.errors.is_empty() {
+                "no sources reachable".to_string()
+            } else {
+                sum.errors.join("; ")
+            };
+            log::error!("Monthly CLI sync reached 0 sources ({detail}); proceeding with cached data warning.");
+            sync_note = " (cached - sync failed)".to_string();
+        }
         Ok(sum) if !sum.errors.is_empty() => {
             log::warn!("Monthly CLI sync completed with {} error(s): {:?}", sum.errors.len(), sum.errors);
         }
         Ok(_) => {}
         Err(e) => {
-            log::warn!("Monthly CLI sync failed (using cached data): {:#}", e);
+            log::error!("Monthly CLI sync failed (using cached data): {:#}", e);
+            sync_note = " (cached - sync failed)".to_string();
         }
     }
 
@@ -284,9 +310,11 @@ fn run_monthly_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
         let month_label = NaiveDate::from_ymd_opt(year, month, 1)
             .map(|d| d.format("%B %Y").to_string())
             .unwrap_or_else(|| month_key.clone());
-        let caption = cfg
-            .monthly_whatsapp_caption_template
-            .replace("{month}", &month_label);
+        let caption = format!(
+            "{}{}",
+            cfg.monthly_whatsapp_caption_template.replace("{month}", &month_label),
+            sync_note
+        );
         let mut failures = 0usize;
 
         if phones.is_empty() {

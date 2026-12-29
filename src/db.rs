@@ -62,13 +62,22 @@ pub(crate) fn open_db() -> Result<Connection> {
 }
 
 pub(crate) fn days_in_month(year: i32, month: u32) -> u32 {
-    let start = NaiveDate::from_ymd_opt(year, month, 1).expect("valid month start");
-    let next = if month == 12 {
-        NaiveDate::from_ymd_opt(year + 1, 1, 1).expect("valid next year")
-    } else {
-        NaiveDate::from_ymd_opt(year, month + 1, 1).expect("valid next month")
+    if !(1..=12).contains(&month) || !(2000..=2100).contains(&year) {
+        return 30;
+    }
+    let start = match NaiveDate::from_ymd_opt(year, month, 1) {
+        Some(d) => d,
+        None => return 30,
     };
-    (next - start).num_days() as u32
+    let next = if month == 12 {
+        NaiveDate::from_ymd_opt(year + 1, 1, 1)
+    } else {
+        NaiveDate::from_ymd_opt(year, month + 1, 1)
+    };
+    match next {
+        Some(n) => (n - start).num_days() as u32,
+        None => 30,
+    }
 }
 
 pub fn get_saved_devices() -> Result<Vec<SavedDevice>> {

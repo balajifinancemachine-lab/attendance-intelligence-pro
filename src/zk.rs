@@ -572,7 +572,6 @@ fn sync_device_detailed(
     if !raw_a.is_empty() {
         if raw_a.len().is_multiple_of(40) {
             for chunk in raw_a.as_chunks::<40>().0 {
-                // <H24sBI4s: uid_b at 2..26, ts at 27..31
                 let pin = decode_text(&chunk[2..26]);
                 let ts = u32::from_le_bytes([chunk[27], chunk[28], chunk[29], chunk[30]]);
                 if !pin.is_empty() {
@@ -583,7 +582,6 @@ fn sync_device_detailed(
             }
         } else if raw_a.len().is_multiple_of(16) {
             for chunk in raw_a.as_chunks::<16>().0 {
-                // <IIBB: uid at 0..4, ts at 4..8
                 let uid = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                 let ts = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
                 if uid != 0 {
@@ -594,7 +592,6 @@ fn sync_device_detailed(
             }
         } else if raw_a.len().is_multiple_of(8) {
             for chunk in raw_a.as_chunks::<8>().0 {
-                // <HHI: uid at 0..2, ts at 4..8
                 let uid = u16::from_le_bytes([chunk[0], chunk[1]]);
                 let ts = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
                 if uid != 0 {
@@ -603,6 +600,11 @@ fn sync_device_detailed(
                     }
                 }
             }
+        } else {
+            anyhow::bail!(
+                "Unexpected attendance payload length {} from ZKTeco {ip}:{port} (not divisible by 40, 16, or 8)",
+                raw_a.len()
+            );
         }
     }
 
@@ -615,7 +617,13 @@ fn sync_device_detailed(
     if !users.is_empty() {
         let mut stmt = tx.prepare(
             "INSERT INTO employees (emp_code, name) VALUES (?1, ?2)
-             ON CONFLICT(emp_code) DO UPDATE SET name = excluded.name",
+             ON CONFLICT(emp_code) DO UPDATE SET name = CASE
+                 WHEN excluded.name != '' AND excluded.name NOT LIKE 'Employee %'
+                      THEN excluded.name
+                 WHEN employees.name = '' OR employees.name LIKE 'Employee %'
+                      THEN excluded.name
+                 ELSE employees.name
+             END",
         )?;
         for (pin, uname) in &users {
             stmt.execute(params![pin, uname])?;
@@ -661,21 +669,36 @@ pub fn sync_device(ip: &str, port: u16, commkey: u32) -> Result<(usize, usize)> 
 
 pub fn sync_all_sources(cfg: &AppConfig) -> Result<SyncSummary> {
     let mut total_new = 0usize;
-    if cfg.source_mode != "portable" {
-        match sync_from_easytime_db(cfg) {
-            Ok((_tx_cnt, new_cnt)) => total_new += new_cnt,
-            Err(exc) => log::info!("easyTimePro PostgreSQL not reachable ({}); using LAN sync.", exc),
-        }
-    }
-
     let mut total_logs = 0usize;
     let mut synced_ok = 0usize;
     let mut errors = Vec::new();
 
+    if cfg.source_mode != "portable" {
+        match sync_from_easytime_db(cfg) {
+            Ok((tx_cnt, new_cnt)) => {
+                total_logs += tx_cnt;
+                total_new += new_cnt;
+                synced_ok += 1;
+            }
+            Err(exc) => {
+                if cfg.source_mode == "biotime" {
+                    let msg = format!("easyTimePro PostgreSQL: {exc}");
+                    log::error!("{msg}");
+                    errors.push(msg);
+                } else {
+                    log::info!(
+                        "easyTimePro PostgreSQL not reachable ({}); using LAN sync.",
+                        exc
+                    );
+                }
+            }
+        }
+    }
+
     if cfg.source_mode == "biotime" {
         return Ok(SyncSummary {
-            synced_ok: if total_new > 0 { 1 } else { 0 },
-            total_logs: total_new,
+            synced_ok,
+            total_logs,
             total_new,
             errors,
         });

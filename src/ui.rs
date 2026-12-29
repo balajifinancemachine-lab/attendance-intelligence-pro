@@ -920,7 +920,13 @@ impl AppState {
                 }
             }
 
-            let mut jpg_path = existing_jpg;
+            let expected_daily_name = format!("Daily_Attendance_{}.jpg", target_date.format("%Y-%m-%d"));
+            let mut jpg_path = existing_jpg.filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n == expected_daily_name)
+                    .unwrap_or(false)
+            });
             if do_gen || (do_send && jpg_path.as_ref().is_none_or(|p| !p.exists())) {
                 send_js(
                     &proxy,
@@ -1192,42 +1198,32 @@ impl AppState {
             return;
         }
 
-        let task_cmd = if let Ok(exe) = std::env::current_exe() {
-            format!(r#""{}" --daily-report"#, exe.display())
-        } else {
-            let runner_bat = base_dir().join("scripts").join("Run_Daily_WhatsApp_Report.bat");
-            if runner_bat.exists() {
-                format!(r#"cmd /c ""{}"""#, runner_bat.display())
-            } else {
-                self.notify(
-                    proxy,
-                    "Unable to resolve executable path for scheduled task.",
-                    true,
-                );
+        let ps_script = "
+$ErrorActionPreference = 'Stop'
+$act = New-ScheduledTaskAction -Execute $env:AR_TASK_EXE -Argument '--daily-report' -WorkingDirectory $env:AR_TASK_DIR
+$trig = New-ScheduledTaskTrigger -Daily -At $env:AR_TASK_TIME
+$set = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+Register-ScheduledTask -TaskName 'AttendanceDailyWhatsApp1155PM' -Action $act -Trigger $trig -Settings $set -Force | Out-Null
+";
+        let exe_path = match std::env::current_exe() {
+            Ok(e) => e,
+            Err(_) => {
+                self.notify(proxy, "Unable to resolve executable path for scheduled task.", true);
                 return;
             }
         };
-
-        let mut cmd = Command::new("schtasks");
-        cmd.args([
-            "/Create",
-            "/TN",
-            "AttendanceDailyWhatsApp1155PM",
-            "/TR",
-            &task_cmd,
-            "/SC",
-            "DAILY",
-            "/ST",
-            sched_time,
-            "/F",
-        ]);
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", ps_script])
+            .env("AR_TASK_EXE", &exe_path)
+            .env("AR_TASK_DIR", base_dir())
+            .env("AR_TASK_TIME", sched_time);
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
 
         match cmd.output() {
             Ok(out) if out.status.success() => self.notify(
                 proxy,
-                format!("Scheduled daily task at {sched_time} successfully."),
+                format!("Scheduled daily task at {sched_time} (StartWhenAvailable + WakeToRun)."),
                 false,
             ),
             Ok(out) => {
@@ -1259,45 +1255,75 @@ impl AppState {
             );
             return;
         }
-        let runner_bat = base_dir().join("scripts").join("Run_Monthly_WhatsApp_Report.bat");
-        let task_cmd = if let Ok(exe) = std::env::current_exe() {
-            format!(r#""{}" --monthly-report"#, exe.display())
-        } else if runner_bat.exists() {
-            format!(r#"cmd /c ""{}"""#, runner_bat.display())
-        } else {
-            self.notify(proxy, "Unable to resolve executable path for monthly task.", true);
-            return;
+        let exe_path = match std::env::current_exe() {
+            Ok(e) => e,
+            Err(_) => {
+                self.notify(proxy, "Unable to resolve executable path for monthly task.", true);
+                return;
+            }
         };
-        let mut cmd = Command::new("schtasks");
-        cmd.args([
-            "/Create",
-            "/TN",
-            "AttendanceMonthlyWhatsApp1st6AM",
-            "/TR",
-            &task_cmd,
-            "/SC",
-            "MONTHLY",
-            "/D",
-            "1",
-            "/ST",
-            sched_time,
-            "/F",
-        ]);
+        let (hh_s, mm_s) = sched_time.split_once(':').unwrap_or(("06", "00"));
+        let hh: u32 = hh_s.parse().unwrap_or(6);
+        let mm: u32 = mm_s.parse().unwrap_or(0);
+        let ps_script = format!(
+            "$ErrorActionPreference = 'Stop'\n\
+             $act = New-ScheduledTaskAction -Execute $env:AR_TASK_EXE -Argument '--monthly-report' -WorkingDirectory $env:AR_TASK_DIR\n\
+             $trig = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At $env:AR_TASK_TIME\n\
+             $xml = @\"\n\
+<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n\
+<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
+  <Triggers>\n\
+    <CalendarTrigger>\n\
+      <StartBoundary>2027-01-01T{hh:02}:{mm:02}:00</StartBoundary>\n\
+      <Enabled>true</Enabled>\n\
+      <ScheduleByMonth>\n\
+        <DaysOfMonth><Day>1</Day></DaysOfMonth>\n\
+        <Months><January/><February/><March/><April/><May/><June/><July/><August/><September/><October/><November/><December/></Months>\n\
+      </ScheduleByMonth>\n\
+    </CalendarTrigger>\n\
+  </Triggers>\n\
+  <Settings>\n\
+    <StartWhenAvailable>true</StartWhenAvailable>\n\
+    <WakeToRun>true</WakeToRun>\n\
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n\
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n\
+    <Enabled>true</Enabled>\n\
+  </Settings>\n\
+  <Actions Context=\"Author\">\n\
+    <Exec>\n\
+      <Command>$([System.Security.SecurityElement]::Escape($env:AR_TASK_EXE))</Command>\n\
+      <Arguments>--monthly-report</Arguments>\n\
+      <WorkingDirectory>$([System.Security.SecurityElement]::Escape($env:AR_TASK_DIR))</WorkingDirectory>\n\
+    </Exec>\n\
+  </Actions>\n\
+</Task>\n\
+\"@\n\
+Register-ScheduledTask -TaskName 'AttendanceMonthlyWhatsApp1st6AM' -Xml $xml -Force | Out-Null"
+        );
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
+            .env("AR_TASK_EXE", &exe_path)
+            .env("AR_TASK_DIR", base_dir())
+            .env("AR_TASK_TIME", sched_time);
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
         match cmd.output() {
-            Ok(out) if out.status.success() => self.notify(
-                proxy,
-                format!("Scheduled monthly all-staff PDF task (1st at {sched_time}) successfully."),
-                false,
-            ),
+            Ok(out) if out.status.success() => {
+                self.cfg.monthly_schedule_time = sched_time.to_string();
+                let _ = save_config(&self.cfg);
+                self.notify(
+                    proxy,
+                    format!("Scheduled monthly all-staff PDF task (1st at {sched_time}, StartWhenAvailable + WakeToRun)."),
+                    false,
+                );
+            }
             Ok(out) => {
                 let err = String::from_utf8_lossy(&out.stderr);
                 let out_s = String::from_utf8_lossy(&out.stdout);
                 let detail = if err.trim().is_empty() { out_s.trim() } else { err.trim() };
                 self.notify(proxy, format!("Monthly Task Scheduler error: {detail}"), true);
             }
-            Err(e) => self.notify(proxy, format!("Failed running schtasks: {e}"), true),
+            Err(e) => self.notify(proxy, format!("Failed running PowerShell: {e}"), true),
         }
     }
 
