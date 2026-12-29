@@ -103,6 +103,7 @@ fn init_file_logger(path: PathBuf, max_bytes: u64, backup_count: usize) {
 }
 
 fn run_daily_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
+    let run_t0 = std::time::Instant::now();
     let target_date = if cli.date.trim().is_empty() {
         Local::now().date_naive()
     } else {
@@ -167,6 +168,7 @@ fn run_daily_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
             sync_note
         );
         let mut failures = 0usize;
+        let mut sent_ok = 0usize;
 
         if phones.is_empty() {
             log::warn!("No WhatsApp phone numbers configured for daily report; skipping send.");
@@ -174,6 +176,7 @@ fn run_daily_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
         for (idx, phone) in phones.iter().enumerate() {
             match whatsapp::send_via_whatsapp_app(phone, &caption, &[jpg_path.as_path()]) {
                 Ok(()) => {
+                    sent_ok += 1;
                     log::info!("Sent JPG to WhatsApp {}", phone);
                 }
                 Err(e) => {
@@ -186,9 +189,32 @@ fn run_daily_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
                 std::thread::sleep(Duration::from_millis(2500));
             }
         }
+        db::record_report_run(
+            "daily",
+            &target_date.format("%Y-%m-%d").to_string(),
+            failures == 0,
+            sent_ok,
+            failures,
+            &cfg.source_mode,
+            "wa-bridge",
+            run_t0.elapsed().as_millis() as u64,
+            &sync_note,
+        );
         if failures > 0 {
             return ExitCode::FAILURE;
         }
+    } else {
+        db::record_report_run(
+            "daily_nosend",
+            &target_date.format("%Y-%m-%d").to_string(),
+            true,
+            0,
+            0,
+            &cfg.source_mode,
+            "",
+            run_t0.elapsed().as_millis() as u64,
+            &sync_note,
+        );
     }
 
     ExitCode::SUCCESS
@@ -214,6 +240,7 @@ fn parse_year_month(raw: &str) -> Option<(i32, u32)> {
 }
 
 fn run_monthly_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
+    let run_t0 = std::time::Instant::now();
     let (year, month) = if cli.month.trim().is_empty() {
         previous_year_month(Local::now().date_naive())
     } else {
@@ -288,6 +315,7 @@ fn run_monthly_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
             sync_note
         );
         let mut failures = 0usize;
+        let mut sent_ok = 0usize;
 
         if phones.is_empty() {
             log::warn!("No WhatsApp phone numbers configured for monthly report; skipping send.");
@@ -295,6 +323,7 @@ fn run_monthly_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
         for (idx, phone) in phones.iter().enumerate() {
             match whatsapp::send_via_whatsapp_app(phone, &caption, &[pdf_path.as_path()]) {
                 Ok(()) => {
+                    sent_ok += 1;
                     log::info!("Sent monthly PDF ({}) to WhatsApp {}", month_key, phone);
                 }
                 Err(e) => {
@@ -312,9 +341,32 @@ fn run_monthly_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
                 std::thread::sleep(Duration::from_millis(2500));
             }
         }
+        db::record_report_run(
+            "monthly",
+            &month_key,
+            failures == 0,
+            sent_ok,
+            failures,
+            &cfg.source_mode,
+            "wa-bridge",
+            run_t0.elapsed().as_millis() as u64,
+            &sync_note,
+        );
         if failures > 0 {
             return ExitCode::FAILURE;
         }
+    } else {
+        db::record_report_run(
+            "monthly_nosend",
+            &month_key,
+            true,
+            0,
+            0,
+            &cfg.source_mode,
+            "",
+            run_t0.elapsed().as_millis() as u64,
+            &sync_note,
+        );
     }
 
     ExitCode::SUCCESS

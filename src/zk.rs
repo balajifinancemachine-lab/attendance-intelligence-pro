@@ -670,22 +670,48 @@ pub fn sync_all_sources(cfg: &AppConfig) -> Result<SyncSummary> {
     let mut errors = Vec::new();
 
     if cfg.source_mode != "portable" {
-        match sync_from_easytime_db(cfg) {
-            Ok((tx_cnt, new_cnt)) => {
-                total_logs += tx_cnt;
-                total_new += new_cnt;
-                synced_ok += 1;
-            }
-            Err(exc) => {
-                if cfg.source_mode == "biotime" {
-                    let msg = format!("easyTimePro PostgreSQL: {exc}");
-                    log::error!("{msg}");
-                    errors.push(msg);
-                } else {
-                    log::info!(
-                        "easyTimePro PostgreSQL not reachable ({}); using LAN sync.",
-                        exc
+        let backoff_rem = if cfg.source_mode == "auto" {
+            crate::db::source_backoff_remaining_secs("biotime_pg")
+        } else {
+            0
+        };
+        if backoff_rem > 0 {
+            log::info!(
+                "Skipping unreachable easyTimePro PostgreSQL (auto-backoff {}m left); using fast LAN sync.",
+                backoff_rem.div_ceil(60)
+            );
+        } else {
+            let t0 = std::time::Instant::now();
+            match sync_from_easytime_db(cfg) {
+                Ok((tx_cnt, new_cnt)) => {
+                    crate::db::record_source_result(
+                        "biotime_pg",
+                        true,
+                        t0.elapsed().as_secs_f64() * 1000.0,
+                        "",
                     );
+                    total_logs += tx_cnt;
+                    total_new += new_cnt;
+                    synced_ok += 1;
+                }
+                Err(exc) => {
+                    let es = exc.to_string();
+                    crate::db::record_source_result(
+                        "biotime_pg",
+                        false,
+                        t0.elapsed().as_secs_f64() * 1000.0,
+                        &es,
+                    );
+                    if cfg.source_mode == "biotime" {
+                        let msg = format!("easyTimePro PostgreSQL: {es}");
+                        log::error!("{msg}");
+                        errors.push(msg);
+                    } else {
+                        log::info!(
+                            "easyTimePro PostgreSQL not reachable ({}); using LAN sync.",
+                            es
+                        );
+                    }
                 }
             }
         }

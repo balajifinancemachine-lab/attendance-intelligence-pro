@@ -1030,16 +1030,19 @@ impl AppState {
 
     fn cmd_test_whatsapp(&self, proxy: &EventLoopProxy<UserEvent>) {
         let p = proxy.clone();
-        std::thread::spawn(move || match whatsapp::check_wa_bridge_status() {
-            Ok(msg) => {
-                send_js(&p, "notify", json!({ "msg": msg, "is_error": false }));
-            }
-            Err(e) => {
-                send_js(
-                    &p,
-                    "notify",
-                    json!({ "msg": format!("WA Bridge test failed: {e}"), "is_error": true }),
-                );
+        std::thread::spawn(move || {
+            let health = crate::db::learning_health_summary_text();
+            match whatsapp::check_wa_bridge_status() {
+                Ok(msg) => {
+                    send_js(&p, "notify", json!({ "msg": format!("{msg} | {health}"), "is_error": false }));
+                }
+                Err(e) => {
+                    send_js(
+                        &p,
+                        "notify",
+                        json!({ "msg": format!("WA Bridge test failed: {e} | {health}"), "is_error": true }),
+                    );
+                }
             }
         });
     }
@@ -1151,7 +1154,10 @@ impl AppState {
 
         let proxy = proxy.clone();
         std::thread::spawn(move || match test_pg_connection(&tmp) {
-            Ok(info) => send_js(&proxy, "notify", json!({ "msg": info, "is_error": false })),
+            Ok(info) => {
+                crate::db::clear_source_backoff("biotime_pg");
+                send_js(&proxy, "notify", json!({ "msg": info, "is_error": false }));
+            }
             Err(e) => send_js(
                 &proxy,
                 "notify",
@@ -1401,6 +1407,7 @@ Register-ScheduledTask -TaskName 'AttendanceMonthlyWhatsApp1st6AM' -Xml $xml -Fo
         }
 
         self.cfg = next_cfg;
+        crate::db::clear_source_backoff("biotime_pg");
         window.set_title(&window_title(&self.cfg));
         self.refresh_devices();
         let refresh_err = self.refresh_months_and_report().err();
@@ -1428,6 +1435,7 @@ Register-ScheduledTask -TaskName 'AttendanceMonthlyWhatsApp1st6AM' -Xml $xml -Fo
             return;
         }
         self.cfg = cfg;
+        crate::db::clear_source_backoff("biotime_pg");
         window.set_title(&window_title(&self.cfg));
         self.refresh_devices();
         let _ = self.refresh_months_and_report();

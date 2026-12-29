@@ -124,6 +124,14 @@ pub fn check_wa_bridge_status() -> Result<String> {
 }
 
 fn ordered_connected_bridge_accounts(metrics_json: &str) -> Vec<String> {
+    let scores = crate::db::wa_send_scores();
+    ordered_connected_bridge_accounts_with_scores(metrics_json, &scores)
+}
+
+fn ordered_connected_bridge_accounts_with_scores(
+    metrics_json: &str,
+    scores: &std::collections::HashMap<String, (f64, i64)>,
+) -> Vec<String> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(metrics_json) else {
         return Vec::new();
     };
@@ -145,11 +153,21 @@ fn ordered_connected_bridge_accounts(metrics_json: &str) -> Vec<String> {
             (connected && !id.is_empty()).then(|| id.to_string())
         })
         .collect();
-    ids.sort();
-    if let Some(pos) = ids.iter().position(|id| id == "acc1") {
-        let primary = ids.remove(pos);
-        ids.insert(0, primary);
-    }
+    ids.sort_by(|a, b| {
+        let sa = scores.get(a).copied();
+        let sb = scores.get(b).copied();
+        match (sa, sb) {
+            (Some((va, _)), Some((vb, _))) => vb.total_cmp(&va).then_with(|| a.cmp(b)),
+            (Some((va, _)), None) if va >= 0.8 => std::cmp::Ordering::Less,
+            (None, Some((vb, _))) if vb >= 0.8 => std::cmp::Ordering::Greater,
+            _ => {
+                // Default tie-break prefers acc1, then lexicographical order.
+                let ka = if a == "acc1" { 0 } else { 1 };
+                let kb = if b == "acc1" { 0 } else { 1 };
+                ka.cmp(&kb).then_with(|| a.cmp(b))
+            }
+        }
+    });
     ids
 }
 
@@ -193,11 +211,14 @@ fn send_via_wa_bridge(
         let mut last_err = String::new();
         for acc_id in &candidates {
             let route = format!("/accounts/{acc_id}/send");
+            let t0 = std::time::Instant::now();
             let (code, resp) =
                 http_request_local("POST", &route, Some(&body), Duration::from_secs(60))?;
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
             let parsed: serde_json::Value = serde_json::from_str(&resp).unwrap_or_default();
             let ok = parsed.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
             if code == 200 && ok {
+                crate::db::record_wa_send_result(acc_id, true, ms, "");
                 return Ok(acc_id.clone());
             }
             let cat = parsed
@@ -213,6 +234,7 @@ fn send_via_wa_bridge(
             if is_non_retryable_bridge_error(cat, err) {
                 bail!("{last_err}");
             }
+            crate::db::record_wa_send_result(acc_id, false, ms, err);
             log::warn!("{last_err}; trying next connected account if available");
         }
         bail!("{last_err}");
@@ -258,9 +280,18 @@ mod tests {
     #[test]
     fn test_ordered_connected_bridge_accounts_and_error_classification() {
         let j = r#"{"accounts":[{"acc_id":"acc3","connected":true},{"acc_id":"acc2","connected":true},{"acc_id":"acc1","connected":true},{"acc_id":"acc4","connected":false}]}"#;
+        let empty = std::collections::HashMap::new();
         assert_eq!(
-            ordered_connected_bridge_accounts(j),
+            ordered_connected_bridge_accounts_with_scores(j, &empty),
             vec!["acc1", "acc2", "acc3"]
+        );
+        let mut scores = std::collections::HashMap::new();
+        scores.insert("acc1".to_string(), (0.4, 5));
+        scores.insert("acc3".to_string(), (0.95, 10));
+        scores.insert("acc2".to_string(), (0.85, 8));
+        assert_eq!(
+            ordered_connected_bridge_accounts_with_scores(j, &scores),
+            vec!["acc3", "acc2", "acc1"]
         );
         let j2 = r#"{"accounts":[{"acc_id":"acc1","connected":false},{"acc_id":"acc3","connected":true}]}"#;
         assert_eq!(ordered_connected_bridge_accounts(j2), vec!["acc3"]);

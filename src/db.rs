@@ -55,6 +55,38 @@ pub(crate) fn open_db() -> Result<Connection> {
         );
         CREATE INDEX IF NOT EXISTS idx_tx_punch_time ON transactions(punch_time);
         CREATE INDEX IF NOT EXISTS idx_tx_emp_time ON transactions(emp_code, punch_time);
+        CREATE TABLE IF NOT EXISTS source_health (
+            source_key TEXT PRIMARY KEY,
+            ok_count INTEGER NOT NULL DEFAULT 0,
+            fail_count INTEGER NOT NULL DEFAULT 0,
+            consec_fail INTEGER NOT NULL DEFAULT 0,
+            avg_ms REAL NOT NULL DEFAULT 0.0,
+            backoff_until REAL NOT NULL DEFAULT 0.0,
+            last_ok_at TEXT NOT NULL DEFAULT '',
+            last_err TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS wa_send_stats (
+            acc_id TEXT PRIMARY KEY,
+            ok_count INTEGER NOT NULL DEFAULT 0,
+            fail_count INTEGER NOT NULL DEFAULT 0,
+            consec_fail INTEGER NOT NULL DEFAULT 0,
+            avg_ms REAL NOT NULL DEFAULT 0.0,
+            last_ok_at TEXT NOT NULL DEFAULT '',
+            last_err TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS report_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind TEXT NOT NULL,
+            target_key TEXT NOT NULL,
+            ok INTEGER NOT NULL,
+            sent_ok INTEGER NOT NULL,
+            sent_fail INTEGER NOT NULL,
+            source_used TEXT NOT NULL DEFAULT '',
+            wa_account TEXT NOT NULL DEFAULT '',
+            duration_ms INTEGER NOT NULL DEFAULT 0,
+            detail TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
         ",
     )
     .context("Failed to initialize SQLite schema")?;
@@ -409,6 +441,224 @@ pub fn fetch_raw_punches(
     Ok(result)
 }
 
+fn unix_now_secs() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
+}
+
+pub fn compute_source_backoff_secs(consec_fail: i64) -> u64 {
+    match consec_fail {
+        0 | 1 => 0,
+        2 => 900,    // 15m
+        3 => 1800,   // 30m
+        4 => 3600,   // 60m
+        _ => 21_600, // 6h
+    }
+}
+
+pub fn source_backoff_remaining_secs(source_key: &str) -> u64 {
+    let Ok(conn) = open_db() else {
+        return 0;
+    };
+    let until: f64 = conn
+        .query_row(
+            "SELECT backoff_until FROM source_health WHERE source_key = ?1",
+            params![source_key],
+            |r| r.get(0),
+        )
+        .unwrap_or(0.0);
+    let rem = until - unix_now_secs();
+    if rem > 0.0 {
+        rem.ceil() as u64
+    } else {
+        0
+    }
+}
+
+pub fn record_source_result(source_key: &str, ok: bool, elapsed_ms: f64, err: &str) {
+    let Ok(conn) = open_db() else {
+        return;
+    };
+    let now_str = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let cur: (i64, i64, i64, f64, String) = conn
+        .query_row(
+            "SELECT ok_count, fail_count, consec_fail, avg_ms, last_ok_at FROM source_health WHERE source_key = ?1",
+            params![source_key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap_or((0, 0, 0, 0.0, String::new()));
+    let avg = if cur.3 <= 0.0 {
+        elapsed_ms
+    } else {
+        cur.3 * 0.7 + elapsed_ms * 0.3
+    };
+    let (ok_c, fail_c, consec, backoff, last_ok, last_err) = if ok {
+        (cur.0 + 1, cur.1, 0, 0.0, now_str, String::new())
+    } else {
+        let cf = cur.2 + 1;
+        let bo = compute_source_backoff_secs(cf);
+        let until = if bo > 0 { unix_now_secs() + bo as f64 } else { 0.0 };
+        (
+            cur.0,
+            cur.1 + 1,
+            cf,
+            until,
+            cur.4,
+            err.chars().take(240).collect::<String>(),
+        )
+    };
+    let _ = conn.execute(
+        "INSERT INTO source_health(source_key, ok_count, fail_count, consec_fail, avg_ms, backoff_until, last_ok_at, last_err)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(source_key) DO UPDATE SET
+           ok_count=excluded.ok_count, fail_count=excluded.fail_count, consec_fail=excluded.consec_fail,
+           avg_ms=excluded.avg_ms, backoff_until=excluded.backoff_until,
+           last_ok_at=excluded.last_ok_at, last_err=excluded.last_err",
+        params![source_key, ok_c, fail_c, consec, avg, backoff, last_ok, last_err],
+    );
+}
+
+pub fn clear_source_backoff(source_key: &str) {
+    if let Ok(conn) = open_db() {
+        let _ = conn.execute(
+            "UPDATE source_health SET consec_fail = 0, backoff_until = 0.0 WHERE source_key = ?1",
+            params![source_key],
+        );
+    }
+}
+
+pub fn record_wa_send_result(acc_id: &str, ok: bool, elapsed_ms: f64, err: &str) {
+    let Ok(conn) = open_db() else {
+        return;
+    };
+    let now_str = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let cur: (i64, i64, i64, f64, String) = conn
+        .query_row(
+            "SELECT ok_count, fail_count, consec_fail, avg_ms, last_ok_at FROM wa_send_stats WHERE acc_id = ?1",
+            params![acc_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .unwrap_or((0, 0, 0, 0.0, String::new()));
+    let avg = if cur.3 <= 0.0 {
+        elapsed_ms
+    } else {
+        cur.3 * 0.7 + elapsed_ms * 0.3
+    };
+    let (ok_c, fail_c, consec, last_ok, last_err) = if ok {
+        (cur.0 + 1, cur.1, 0, now_str, String::new())
+    } else {
+        (
+            cur.0,
+            cur.1 + 1,
+            cur.2 + 1,
+            cur.4,
+            err.chars().take(240).collect::<String>(),
+        )
+    };
+    let _ = conn.execute(
+        "INSERT INTO wa_send_stats(acc_id, ok_count, fail_count, consec_fail, avg_ms, last_ok_at, last_err)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(acc_id) DO UPDATE SET
+           ok_count=excluded.ok_count, fail_count=excluded.fail_count, consec_fail=excluded.consec_fail,
+           avg_ms=excluded.avg_ms, last_ok_at=excluded.last_ok_at, last_err=excluded.last_err",
+        params![acc_id, ok_c, fail_c, consec, avg, last_ok, last_err],
+    );
+}
+
+pub fn wa_send_scores() -> HashMap<String, (f64, i64)> {
+    let mut map = HashMap::new();
+    let Ok(conn) = open_db() else {
+        return map;
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT acc_id, ok_count, fail_count, consec_fail, avg_ms FROM wa_send_stats",
+    ) else {
+        return map;
+    };
+    if let Ok(rows) = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, i64>(3)?,
+            r.get::<_, f64>(4)?,
+        ))
+    }) {
+        for (id, ok_c, fail_c, consec, avg_ms) in rows.flatten() {
+            let denom = ok_c + fail_c;
+            let rate = if denom > 0 { ok_c as f64 / denom as f64 } else { 0.8 };
+            let lat_pen = ((avg_ms / 30_000.0) * 0.2).min(0.2);
+            let score = rate - lat_pen - (consec as f64) * 0.15;
+            map.insert(id, (score, denom));
+        }
+    }
+    map
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn record_report_run(
+    kind: &str,
+    target_key: &str,
+    ok: bool,
+    sent_ok: usize,
+    sent_fail: usize,
+    source_used: &str,
+    wa_account: &str,
+    duration_ms: u64,
+    detail: &str,
+) {
+    let Ok(conn) = open_db() else {
+        return;
+    };
+    let now_str = Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let _ = conn.execute(
+        "INSERT INTO report_runs(kind, target_key, ok, sent_ok, sent_fail, source_used, wa_account, duration_ms, detail, created_at)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            kind,
+            target_key,
+            i64::from(ok),
+            sent_ok as i64,
+            sent_fail as i64,
+            source_used,
+            wa_account,
+            duration_ms as i64,
+            detail.chars().take(240).collect::<String>(),
+            now_str
+        ],
+    );
+    let _ = conn.execute(
+        "DELETE FROM report_runs WHERE id < (SELECT MAX(id) - 500 FROM report_runs)",
+        [],
+    );
+}
+
+pub fn learning_health_summary_text() -> String {
+    let Ok(conn) = open_db() else {
+        return "Self-Learning DB unavailable.".to_string();
+    };
+    let pg_bo = source_backoff_remaining_secs("biotime_pg");
+    let runs_ok: i64 = conn
+        .query_row("SELECT COUNT(*) FROM report_runs WHERE ok = 1", [], |r| r.get(0))
+        .unwrap_or(0);
+    let runs_all: i64 = conn
+        .query_row("SELECT COUNT(*) FROM report_runs", [], |r| r.get(0))
+        .unwrap_or(0);
+    let best_acc: String = wa_send_scores()
+        .into_iter()
+        .max_by(|a, b| a.1.0.total_cmp(&b.1.0))
+        .map(|(id, (sc, n))| format!("{id} (score {:.2}, {n} sends)", sc))
+        .unwrap_or_else(|| "acc1 (default)".to_string());
+    let pg_state = if pg_bo > 0 {
+        format!("auto-paused {}m (LAN fast-path)", pg_bo.div_ceil(60))
+    } else {
+        "active".to_string()
+    };
+    format!("PG: {pg_state} | Best WA Sender: {best_acc} | Report Runs: {runs_ok}/{runs_all} OK")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,5 +708,14 @@ mod tests {
         let alice = &report.employees[1];
         assert_eq!(alice.present_days, 0);
         assert_eq!(alice.absent_days, 3); // Dec 1, 2, 3 <= today
+    }
+
+    #[test]
+    fn test_backoff_duration_scales_with_failures() {
+        assert_eq!(compute_source_backoff_secs(1), 0);
+        assert_eq!(compute_source_backoff_secs(2), 900);
+        assert_eq!(compute_source_backoff_secs(3), 1800);
+        assert_eq!(compute_source_backoff_secs(4), 3600);
+        assert_eq!(compute_source_backoff_secs(9), 21_600);
     }
 }
