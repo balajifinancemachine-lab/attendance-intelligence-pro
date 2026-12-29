@@ -43,27 +43,40 @@ fn http_request_on_addr(
     timeout: Duration,
 ) -> Result<(u16, String)> {
     let url = format!("http://{addr_str}{path}");
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(2))
-        .timeout(timeout)
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(2)))
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
         .build();
-    let mut req = agent.request(method, &url);
-    if let Some(tok) = read_wa_bridge_token() {
-        req = req.set("Authorization", &format!("Bearer {tok}"));
-    }
-    let result = if let Some(body) = json_body {
-        req.set("Content-Type", "application/json").send_string(body)
-    } else {
-        req.call()
-    };
-    match result {
-        Ok(resp) => {
-            let code = resp.status();
-            let text = resp.into_string().unwrap_or_default();
-            Ok((code, text))
+    let agent: ureq::Agent = config.into();
+    let tok = read_wa_bridge_token();
+    let resp = match (method.to_ascii_uppercase().as_str(), json_body) {
+        ("POST", Some(body)) => {
+            let mut req = agent.post(&url).header("Content-Type", "application/json");
+            if let Some(t) = tok.as_deref() {
+                req = req.header("Authorization", &format!("Bearer {t}"));
+            }
+            req.send(body)
         }
-        Err(ureq::Error::Status(code, resp)) => {
-            let text = resp.into_string().unwrap_or_default();
+        ("POST", None) => {
+            let mut req = agent.post(&url);
+            if let Some(t) = tok.as_deref() {
+                req = req.header("Authorization", &format!("Bearer {t}"));
+            }
+            req.send_empty()
+        }
+        _ => {
+            let mut req = agent.get(&url);
+            if let Some(t) = tok.as_deref() {
+                req = req.header("Authorization", &format!("Bearer {t}"));
+            }
+            req.call()
+        }
+    };
+    match resp {
+        Ok(mut r) => {
+            let code = r.status().as_u16();
+            let text = r.body_mut().read_to_string().unwrap_or_default();
             Ok((code, text))
         }
         Err(e) => Err(anyhow::anyhow!(e))

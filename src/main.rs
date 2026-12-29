@@ -12,12 +12,8 @@ pub mod zk;
 use chrono::{Datelike, Local, NaiveDate};
 use clap::Parser;
 use config::{load_config, log_path};
-use log::{LevelFilter, Metadata, Record};
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Mutex;
 use std::time::Duration;
 
 #[derive(Parser, Debug)]
@@ -51,83 +47,45 @@ struct Cli {
     no_send: bool,
 }
 
-struct RotatingFileLogger {
-    path: PathBuf,
-    max_bytes: u64,
-    backup_count: usize,
-    file: Mutex<Option<File>>,
-}
-
-impl RotatingFileLogger {
-    fn init(path: PathBuf, max_bytes: u64, backup_count: usize) {
-        let file = OpenOptions::new().create(true).append(true).open(&path).ok();
-        let logger = Box::new(Self {
-            path,
-            max_bytes,
-            backup_count,
-            file: Mutex::new(file),
+fn init_file_logger(path: PathBuf, max_bytes: u64, backup_count: usize) {
+    use flexi_logger::{Cleanup, Criterion, FileSpec, Logger, Naming};
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("attendance");
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("log");
+    let spec = FileSpec::default()
+        .directory(dir)
+        .basename(stem)
+        .suffix(ext)
+        .suppress_timestamp();
+    let _ = Logger::try_with_str("info")
+        .and_then(|l| {
+            l.log_to_file(spec)
+                .append()
+                .rotate(
+                    Criterion::Size(max_bytes),
+                    Naming::Numbers,
+                    Cleanup::KeepLogFiles(backup_count),
+                )
+                .format(|w, now, record| {
+                    write!(
+                        w,
+                        "{} [{}] {}",
+                        now.format("%Y-%m-%d %H:%M:%S,%3f"),
+                        record.level(),
+                        record.args()
+                    )
+                })
+                .start()
         });
-        if log::set_boxed_logger(logger).is_ok() {
-            log::set_max_level(LevelFilter::Info);
-        }
-    }
-
-    fn rotate_if_needed(&self, guard: &mut Option<File>) {
-        let size = guard
-            .as_ref()
-            .and_then(|f| f.metadata().ok())
-            .map(|m| m.len())
-            .unwrap_or(0);
-        if size < self.max_bytes {
-            return;
-        }
-        *guard = None;
-        for i in (1..self.backup_count).rev() {
-            let src = PathBuf::from(format!("{}.{}", self.path.display(), i));
-            let dst = PathBuf::from(format!("{}.{}", self.path.display(), i + 1));
-            if src.exists() {
-                let _ = fs::rename(&src, &dst);
-            }
-        }
-        if self.backup_count >= 1 && self.path.exists() {
-            let dst = PathBuf::from(format!("{}.1", self.path.display()));
-            let _ = fs::rename(&self.path, &dst);
-        }
-        *guard = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .ok();
-    }
-}
-
-impl log::Log for RotatingFileLogger {
-    fn enabled(&self, metadata: &Metadata) -> bool {
-        metadata.level() <= LevelFilter::Info
-    }
-
-    fn log(&self, record: &Record) {
-        if !self.enabled(record.metadata()) {
-            return;
-        }
-        let now = Local::now().format("%Y-%m-%d %H:%M:%S,%3f");
-        let line = format!("{} [{}] {}\n", now, record.level(), record.args());
-        if let Ok(mut guard) = self.file.lock() {
-            self.rotate_if_needed(&mut guard);
-            if let Some(ref mut f) = *guard {
-                let _ = f.write_all(line.as_bytes());
-                let _ = f.flush();
-            }
-        }
-    }
-
-    fn flush(&self) {
-        if let Ok(mut guard) = self.file.lock() {
-            if let Some(ref mut f) = *guard {
-                let _ = f.flush();
-            }
-        }
-    }
 }
 
 fn run_daily_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
@@ -349,7 +307,7 @@ fn run_monthly_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    RotatingFileLogger::init(log_path(), 512 * 1024, 2);
+    init_file_logger(log_path(), 512 * 1024, 2);
     let cli = Cli::parse();
     let cfg = load_config();
 

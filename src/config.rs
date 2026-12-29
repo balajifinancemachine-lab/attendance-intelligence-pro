@@ -156,6 +156,8 @@ pub struct AppConfig {
     pub pg_user: String,
     #[serde(default = "default_pg_password")]
     pub pg_password: String,
+    #[serde(default)]
+    pub pg_ssl: bool,
     #[serde(default = "default_zk_port")]
     pub zk_port: u16,
     #[serde(default = "default_zk_commkey")]
@@ -197,6 +199,7 @@ impl Default for AppConfig {
             pg_dbname: default_pg_dbname(),
             pg_user: default_pg_user(),
             pg_password: default_pg_password(),
+            pg_ssl: false,
             zk_port: default_zk_port(),
             zk_commkey: default_zk_commkey(),
             manual_device_ip: String::new(),
@@ -235,6 +238,35 @@ impl AppConfig {
             }
         } else {
             base_dir().join(p)
+        }
+    }
+
+    pub fn resolve_pg_password(&self) -> zeroize::Zeroizing<String> {
+        let user = if self.pg_user.trim().is_empty() {
+            "postgres"
+        } else {
+            self.pg_user.trim()
+        };
+        if let Ok(entry) = keyring::Entry::new("AttendanceRegisterPro", user) {
+            if let Ok(secret) = entry.get_password() {
+                if !secret.is_empty() {
+                    return zeroize::Zeroizing::new(secret);
+                }
+            }
+        }
+        zeroize::Zeroizing::new(self.pg_password.clone())
+    }
+
+    pub fn store_pg_password_keyring(&self) {
+        let user = if self.pg_user.trim().is_empty() {
+            "postgres"
+        } else {
+            self.pg_user.trim()
+        };
+        if !self.pg_password.is_empty() {
+            if let Ok(entry) = keyring::Entry::new("AttendanceRegisterPro", user) {
+                let _ = entry.set_password(&self.pg_password);
+            }
         }
     }
 
@@ -307,17 +339,20 @@ pub fn load_config() -> AppConfig {
 }
 
 pub fn save_config(cfg: &AppConfig) -> Result<()> {
+    cfg.store_pg_password_keyring();
     let path = config_path();
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     let json = serde_json::to_string_pretty(cfg).context("serialize AppConfig")?;
-    let tmp = path.with_extension("json.tmp");
-    {
-        let mut f = fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
-        std::io::Write::write_all(&mut f, json.as_bytes())?;
-        let _ = f.sync_all();
-    }
-    if fs::rename(&tmp, &path).is_err() {
-        let _ = fs::remove_file(&tmp);
-        fs::write(&path, json).with_context(|| format!("write {}", path.display()))?;
-    }
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("create temp config in {}", parent.display()))?;
+    std::io::Write::write_all(&mut tmp, json.as_bytes())?;
+    let _ = tmp.as_file().sync_all();
+    tmp.persist(&path)
+        .map_err(|pe| pe.error)
+        .with_context(|| format!("replace {}", path.display()))?;
     Ok(())
 }

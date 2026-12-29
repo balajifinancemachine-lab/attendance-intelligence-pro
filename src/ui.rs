@@ -16,7 +16,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
@@ -349,7 +350,7 @@ impl AppState {
         let proxy = proxy.clone();
 
         std::thread::spawn(move || {
-            let _guard = sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _guard = sync_lock.lock();
             match scan_lan_devices_with_hint(port, commkey, &manual_ip) {
                 Ok(found) => {
                     let devices = get_saved_devices().unwrap_or_default();
@@ -385,7 +386,7 @@ impl AppState {
         let proxy = proxy.clone();
 
         std::thread::spawn(move || {
-            let Ok(_guard) = lock.try_lock() else {
+            let Some(_guard) = lock.try_lock() else {
                 let _ = proxy.send_event(UserEvent::SyncFinished {
                     summary_msg: None,
                     error: None,
@@ -900,7 +901,7 @@ impl AppState {
                 );
                 send_daily_log(&proxy, "Syncing easyTimePro & ZKTeco LAN devices...");
                 let sync_res = {
-                    let _guard = sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let _guard = sync_lock.lock();
                     sync_all_sources(&cfg)
                 };
                 match sync_res {
@@ -1245,8 +1246,6 @@ Register-ScheduledTask -TaskName 'AttendanceDailyWhatsApp1155PM' -Action $act -T
         let mm: u32 = mm_s.parse().unwrap_or(0);
         let ps_script = format!(
             "$ErrorActionPreference = 'Stop'\n\
-             $act = New-ScheduledTaskAction -Execute $env:AR_TASK_EXE -Argument '--monthly-report' -WorkingDirectory $env:AR_TASK_DIR\n\
-             $trig = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At $env:AR_TASK_TIME\n\
              $xml = @\"\n\
 <?xml version=\"1.0\" encoding=\"UTF-16\"?>\n\
 <Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
@@ -1704,7 +1703,7 @@ pub fn run_gui(cfg: AppConfig) -> Result<()> {
     let mut web_context = WebContext::new(Some(webview_data_dir()));
     let ipc_proxy = proxy.clone();
 
-    let webview = WebViewBuilder::with_web_context(&mut web_context)
+    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_html(INDEX_HTML)
         .with_ipc_handler(move |req| {
             let body = req.body().clone();

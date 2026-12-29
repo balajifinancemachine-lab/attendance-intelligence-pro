@@ -9,24 +9,30 @@ name = "attendance_register"
 path = "src/main.rs"
 
 [dependencies]
-tao = "0.30"
-wry = "0.47"
-base64 = "0.22"
-rusqlite = { version = "0.32", features = ["bundled"] }
+tao = "0.38"
+wry = "0.58"
+base64 = "0.23"
+rusqlite = { version = "0.44", features = ["bundled"] }
 postgres = { version = "0.19", features = ["with-chrono-0_4"] }
+postgres-native-tls = "0.5"
+native-tls = "0.2"
+keyring = "4"
+zeroize = "1.9"
+flexi_logger = "0.32"
+parking_lot = "0.13"
 ab_glyph = "0.2"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "ico"] }
-imageproc = "0.25"
+imageproc = "0.27"
 printpdf = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 chrono = { version = "0.4", features = ["serde"] }
-configparser = "3"
+configparser = "3.3"
 anyhow = "1"
 log = { version = "0.4", features = ["std"] }
-rfd = "0.15"
-ureq = { version = "2", features = ["json"] }
+rfd = "0.18"
+ureq = { version = "3", features = ["json"] }
 csv = "1"
 tempfile = "3"
 rayon = "1.12"

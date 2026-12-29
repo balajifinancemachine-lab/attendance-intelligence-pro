@@ -9,18 +9,35 @@ use std::collections::HashMap;
 use std::time::Duration as StdDuration;
 
 fn pg_connect(cfg: &AppConfig, timeout_secs: u64) -> Result<Client> {
+    let pw = cfg.resolve_pg_password();
     let mut pg_cfg = Config::new();
     pg_cfg
         .host(&cfg.pg_host)
         .port(cfg.pg_port)
         .dbname(&cfg.pg_dbname)
         .user(&cfg.pg_user)
-        .password(&cfg.pg_password)
+        .password(pw.as_str())
         .options("-c statement_timeout=10000")
         .connect_timeout(StdDuration::from_secs(timeout_secs));
-    pg_cfg
-        .connect(NoTls)
-        .with_context(|| format!("PostgreSQL connect {}@{}:{}", cfg.pg_dbname, cfg.pg_host, cfg.pg_port))
+    if cfg.pg_ssl {
+        let connector = native_tls::TlsConnector::builder()
+            .build()
+            .context("init native-tls connector")?;
+        let tls = postgres_native_tls::MakeTlsConnector::new(connector);
+        pg_cfg.connect(tls).with_context(|| {
+            format!(
+                "PostgreSQL TLS connect {}@{}:{}",
+                cfg.pg_dbname, cfg.pg_host, cfg.pg_port
+            )
+        })
+    } else {
+        pg_cfg.connect(NoTls).with_context(|| {
+            format!(
+                "PostgreSQL connect {}@{}:{}",
+                cfg.pg_dbname, cfg.pg_host, cfg.pg_port
+            )
+        })
+    }
 }
 
 fn get_local_naive_dt(row: &Row, idx: usize) -> Option<NaiveDateTime> {
