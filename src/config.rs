@@ -304,6 +304,15 @@ pub fn load_config() -> AppConfig {
 pub fn save_config(cfg: &AppConfig) -> Result<()> {
     let path = config_path();
     let json = serde_json::to_string_pretty(cfg).context("serialize AppConfig")?;
-    fs::write(&path, json).with_context(|| format!("write {}", path.display()))?;
+    let tmp = path.with_extension("json.tmp");
+    {
+        let mut f = fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+        std::io::Write::write_all(&mut f, json.as_bytes())?;
+        let _ = f.sync_all();
+    }
+    if fs::rename(&tmp, &path).is_err() {
+        let _ = fs::remove_file(&tmp);
+        fs::write(&path, json).with_context(|| format!("write {}", path.display()))?;
+    }
     Ok(())
 }

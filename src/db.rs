@@ -322,11 +322,7 @@ pub fn fetch_monthly_report(cfg: &AppConfig, year: i32, month: u32) -> Result<Mo
             emp_names
                 .entry(code.clone())
                 .or_insert_with(|| format!("Employee {code}"));
-            let slice = if punch_str.len() >= 19 {
-                &punch_str[..19]
-            } else {
-                &punch_str
-            };
+            let slice = punch_str.get(..19).unwrap_or(&punch_str);
             if let Ok(dt) = NaiveDateTime::parse_from_str(slice, "%Y-%m-%d %H:%M:%S") {
                 punches.entry((code, dt.date())).or_default().push(dt);
             }
@@ -387,11 +383,7 @@ pub fn fetch_raw_punches(
     let mut result = Vec::new();
     for r in rows {
         let (punch_str, terminal_sn, synced_at) = r?;
-        let slice = if punch_str.len() >= 19 {
-            &punch_str[..19]
-        } else {
-            &punch_str
-        };
+        let slice = punch_str.get(..19).unwrap_or(&punch_str);
         if let Ok(dt) = NaiveDateTime::parse_from_str(slice, "%Y-%m-%d %H:%M:%S") {
             result.push(RawPunch {
                 emp_code: emp_code.to_string(),

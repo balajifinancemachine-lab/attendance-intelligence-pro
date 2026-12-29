@@ -496,11 +496,15 @@ fn read_zk_bulk(
         if sz > 16 * 1024 * 1024 {
             bail!("ZKTeco bulk response too large: {sz} bytes");
         }
-        let mut buf = Vec::with_capacity(sz);
+        let mut buf = Vec::with_capacity(sz.min(1024 * 1024));
         let mut completed = true;
         while buf.len() < sz {
             let (c, _, _, p) = recv_zk_packet(stream)?;
             if c == 1501 {
+                if p.is_empty() || buf.len().saturating_add(p.len()) > 16 * 1024 * 1024 {
+                    completed = false;
+                    break;
+                }
                 buf.extend_from_slice(&p);
             } else {
                 completed = false;
@@ -539,7 +543,8 @@ fn sync_device_detailed(
     };
 
     let mut users: Vec<(String, String)> = Vec::new();
-    let raw_u = read_zk_bulk(&mut stream, sess, &mut rep, 9, b"\x05").unwrap_or_default();
+    let raw_u = read_zk_bulk(&mut stream, sess, &mut rep, 9, b"\x05")
+        .with_context(|| format!("failed reading users from ZKTeco {ip}:{port}"))?;
     for chunk in raw_u.as_chunks::<72>().0 {
         // <HB8s24sIB8s24s: uname at 11..35, uid at 48..72
         let uname = decode_text(&chunk[11..35]);
@@ -557,7 +562,8 @@ fn sync_device_detailed(
     }
 
     let mut records: Vec<(String, String)> = Vec::new();
-    let raw_a = read_zk_bulk(&mut stream, sess, &mut rep, 13, &[]).unwrap_or_default();
+    let raw_a = read_zk_bulk(&mut stream, sess, &mut rep, 13, &[])
+        .with_context(|| format!("failed reading attendance logs from ZKTeco {ip}:{port}"))?;
     if !raw_a.is_empty() {
         if raw_a.len().is_multiple_of(40) {
             for chunk in raw_a.as_chunks::<40>().0 {

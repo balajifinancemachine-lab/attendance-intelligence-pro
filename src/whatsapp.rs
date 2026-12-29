@@ -2,6 +2,7 @@ use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+#[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
@@ -27,18 +28,19 @@ fn http_request_local(
     let body = json_body.unwrap_or("");
     let req = if json_body.is_some() {
         format!(
-            "{method} {path} HTTP/1.1\r\nHost: {WA_BRIDGE_ADDR}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "{method} {path} HTTP/1.0\r\nHost: {WA_BRIDGE_ADDR}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
     } else {
         format!(
-            "{method} {path} HTTP/1.1\r\nHost: {WA_BRIDGE_ADDR}\r\nConnection: close\r\n\r\n"
+            "{method} {path} HTTP/1.0\r\nHost: {WA_BRIDGE_ADDR}\r\nConnection: close\r\n\r\n"
         )
     };
     stream.write_all(req.as_bytes())?;
 
-    let mut raw = String::new();
-    stream.read_to_string(&mut raw)?;
+    let mut raw_bytes = Vec::new();
+    stream.take(2 * 1024 * 1024).read_to_end(&mut raw_bytes)?;
+    let raw = String::from_utf8_lossy(&raw_bytes);
     let (head, resp_body) = raw
         .split_once("\r\n\r\n")
         .or_else(|| raw.split_once("\n\n"))
@@ -50,6 +52,30 @@ fn http_request_local(
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(0);
     Ok((status, resp_body.to_string()))
+}
+
+pub fn check_wa_bridge_status() -> Result<String> {
+    let (status, body) = http_request_local("GET", "/metrics", None, Duration::from_secs(5))?;
+    if status != 200 {
+        bail!("wa-bridge /metrics returned HTTP {status}");
+    }
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    let total = v.get("accounts").and_then(|a| a.as_array()).map(|a| a.len()).unwrap_or(0);
+    let online = v
+        .get("accounts")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|x| x.get("connected").and_then(|b| b.as_bool()).unwrap_or(false))
+                .count()
+        })
+        .unwrap_or(0);
+    match pick_connected_bridge_account(&body) {
+        Some(acc) => Ok(format!(
+            "wa-bridge ONLINE ({online}/{total} accounts connected; active sender: {acc})."
+        )),
+        None => bail!("wa-bridge reachable at http://{WA_BRIDGE_ADDR}, but {online}/{total} accounts connected."),
+    }
 }
 
 fn pick_connected_bridge_account(metrics_json: &str) -> Option<String> {
@@ -567,6 +593,16 @@ pub fn send_via_whatsapp_app(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_pick_connected_bridge_account() {
+        let j = r#"{"accounts":[{"acc_id":"acc2","connected":true},{"acc_id":"acc1","connected":true}]}"#;
+        assert_eq!(pick_connected_bridge_account(j).as_deref(), Some("acc1"));
+        let j2 = r#"{"accounts":[{"acc_id":"acc1","connected":false},{"acc_id":"acc3","connected":true}]}"#;
+        assert_eq!(pick_connected_bridge_account(j2).as_deref(), Some("acc3"));
+        let j3 = r#"{"accounts":[{"acc_id":"acc1","connected":false}]}"#;
+        assert_eq!(pick_connected_bridge_account(j3), None);
+    }
 
     #[test]
     fn test_percent_encode() {

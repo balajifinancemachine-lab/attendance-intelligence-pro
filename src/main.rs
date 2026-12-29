@@ -144,7 +144,15 @@ fn run_daily_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
         }
     };
 
-    let _ = zk::sync_all_sources(cfg);
+    match zk::sync_all_sources(cfg) {
+        Ok(sum) if !sum.errors.is_empty() => {
+            log::warn!("Daily CLI sync completed with {} error(s): {:?}", sum.errors.len(), sum.errors);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            log::warn!("Daily CLI sync failed (using cached data): {:#}", e);
+        }
+    }
 
     let jpg_path = match export::generate_daily_single_a4(cfg, target_date) {
         Ok(p) => {
@@ -173,6 +181,9 @@ fn run_daily_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
         let caption = cfg.whatsapp_caption_template.replace("{date}", &date_formatted);
         let mut failures = 0usize;
 
+        if phones.is_empty() {
+            log::warn!("No WhatsApp phone numbers configured for daily report; skipping send.");
+        }
         for (idx, phone) in phones.iter().enumerate() {
             match whatsapp::send_via_whatsapp_app(phone, &caption, &[jpg_path.as_path()]) {
                 Ok(()) => {
@@ -181,6 +192,7 @@ fn run_daily_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
                 Err(e) => {
                     failures += 1;
                     log::error!("Failed sending JPG to WhatsApp {}: {:#}", phone, e);
+                    eprintln!("Failed sending JPG to {}: {:#}", phone, e);
                 }
             }
             if idx + 1 < phones.len() {
@@ -228,7 +240,15 @@ fn run_monthly_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
         }
     };
 
-    let _ = zk::sync_all_sources(cfg);
+    match zk::sync_all_sources(cfg) {
+        Ok(sum) if !sum.errors.is_empty() => {
+            log::warn!("Daily CLI sync completed with {} error(s): {:?}", sum.errors.len(), sum.errors);
+        }
+        Ok(_) => {}
+        Err(e) => {
+            log::warn!("Daily CLI sync failed (using cached data): {:#}", e);
+        }
+    }
 
     let month_key = format!("{year:04}-{month:02}");
     let pdf_path = cfg
@@ -269,6 +289,9 @@ fn run_monthly_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
             .replace("{month}", &month_label);
         let mut failures = 0usize;
 
+        if phones.is_empty() {
+            log::warn!("No WhatsApp phone numbers configured for monthly report; skipping send.");
+        }
         for (idx, phone) in phones.iter().enumerate() {
             match whatsapp::send_via_whatsapp_app(phone, &caption, &[pdf_path.as_path()]) {
                 Ok(()) => {
@@ -282,6 +305,7 @@ fn run_monthly_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
                         phone,
                         e
                     );
+                    eprintln!("Failed sending monthly PDF to {}: {:#}", phone, e);
                 }
             }
             if idx + 1 < phones.len() {

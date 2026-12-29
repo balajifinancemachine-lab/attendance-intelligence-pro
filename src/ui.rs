@@ -5,7 +5,7 @@ use crate::export::{
 };
 use crate::models::{EmployeeReport, MonthlyReportData, RawPunch, SavedDevice};
 use crate::pg::test_pg_connection;
-use crate::whatsapp::{find_whatsapp_window, focus_hwnd, send_via_whatsapp_app};
+use crate::whatsapp::{self, send_via_whatsapp_app};
 use crate::zk::{scan_lan_devices_with_hint, sync_all_sources};
 use anyhow::Result;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -325,7 +325,7 @@ impl AppState {
     }
 
     fn cmd_scan_lan(&mut self, proxy: &EventLoopProxy<UserEvent>, auto_sync: bool) {
-        if self.scan_busy {
+        if self.scan_busy || self.sync_busy {
             return;
         }
         self.scan_busy = true;
@@ -334,26 +334,30 @@ impl AppState {
         let port = self.cfg.zk_port;
         let commkey = self.cfg.zk_commkey;
         let manual_ip = self.cfg.manual_device_ip.clone();
+        let sync_lock = self.sync_lock.clone();
         let proxy = proxy.clone();
 
-        std::thread::spawn(move || match scan_lan_devices_with_hint(port, commkey, &manual_ip) {
-            Ok(found) => {
-                let devices = get_saved_devices().unwrap_or_default();
-                let _ = proxy.send_event(UserEvent::ScanFinished {
-                    devices,
-                    found,
-                    error: None,
-                    auto_sync,
-                });
-            }
-            Err(e) => {
-                let devices = get_saved_devices().unwrap_or_default();
-                let _ = proxy.send_event(UserEvent::ScanFinished {
-                    devices,
-                    found: Vec::new(),
-                    error: Some(format!("LAN scan error: {e}")),
-                    auto_sync: false,
-                });
+        std::thread::spawn(move || {
+            let _guard = sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+            match scan_lan_devices_with_hint(port, commkey, &manual_ip) {
+                Ok(found) => {
+                    let devices = get_saved_devices().unwrap_or_default();
+                    let _ = proxy.send_event(UserEvent::ScanFinished {
+                        devices,
+                        found,
+                        error: None,
+                        auto_sync,
+                    });
+                }
+                Err(e) => {
+                    let devices = get_saved_devices().unwrap_or_default();
+                    let _ = proxy.send_event(UserEvent::ScanFinished {
+                        devices,
+                        found: Vec::new(),
+                        error: Some(format!("LAN scan error: {e}")),
+                        auto_sync: false,
+                    });
+                }
             }
         });
     }
@@ -540,9 +544,16 @@ impl AppState {
             } else {
                 safe_name
             };
+            let safe_code: String = emp
+                .emp_code
+                .chars()
+                .map(|ch| if ch.is_alphanumeric() || ch == '-' || ch == '_' { ch } else { '_' })
+                .collect();
+            let safe_code = safe_code.trim_matches('_');
+            let safe_code = if safe_code.is_empty() { "emp" } else { safe_code };
             let dest = cfg.export_path().join(format!(
                 "Attendance_{}_{:02}_{}_{}.pdf",
-                rep.year, rep.month, emp.emp_code, safe_name
+                rep.year, rep.month, safe_code, safe_name
             ));
             match export_employee_pdf(
                 &rep,
@@ -998,21 +1009,19 @@ impl AppState {
     }
 
     fn cmd_test_whatsapp(&self, proxy: &EventLoopProxy<UserEvent>) {
-        match find_whatsapp_window() {
-            Some(hwnd) => match focus_hwnd(hwnd) {
-                Ok(()) => self.notify(
-                    proxy,
-                    format!("WhatsApp Desktop ready and focused (HWND {hwnd})."),
-                    false,
-                ),
-                Err(e) => self.notify(proxy, format!("WhatsApp focus test failed: {e}"), true),
-            },
-            None => self.notify(
-                proxy,
-                "WhatsApp Desktop window not found. Please open WhatsApp Desktop first.",
-                true,
-            ),
-        }
+        let p = proxy.clone();
+        std::thread::spawn(move || match whatsapp::check_wa_bridge_status() {
+            Ok(msg) => {
+                send_js(&p, "notify", json!({ "msg": msg, "is_error": false }));
+            }
+            Err(e) => {
+                send_js(
+                    &p,
+                    "notify",
+                    json!({ "msg": format!("WA Bridge test failed: {e}"), "is_error": true }),
+                );
+            }
+        });
     }
 
     fn cmd_open_daily_jpg(&self, proxy: &EventLoopProxy<UserEvent>) {
@@ -1030,16 +1039,14 @@ impl AppState {
         let initial = self.cfg.export_path().to_string_lossy().into_owned();
         let proxy = proxy.clone();
         std::thread::spawn(move || {
-            let escaped = initial.replace('\'', "''");
-            let script = format!(
-                "Add-Type -AssemblyName System.Windows.Forms; \
+            let script = "Add-Type -AssemblyName System.Windows.Forms; \
                  $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
                  $d.Description = 'Select Export Directory'; \
-                 $d.SelectedPath = '{escaped}'; \
-                 if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.SelectedPath }}"
-            );
+                 if ($env:AR_INITIAL_DIR) { $d.SelectedPath = $env:AR_INITIAL_DIR }; \
+                 if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }";
             let mut cmd = Command::new("powershell");
-            cmd.args(["-NoProfile", "-STA", "-Command", &script]);
+            cmd.args(["-NoProfile", "-STA", "-Command", script])
+                .env("AR_INITIAL_DIR", &initial);
             #[cfg(windows)]
             cmd.creation_flags(CREATE_NO_WINDOW);
             match cmd.output() {
@@ -1282,7 +1289,14 @@ impl AppState {
     }
 
     fn cmd_run_monthly_now(&mut self, proxy: &EventLoopProxy<UserEvent>) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static MONTHLY_BUSY: AtomicBool = AtomicBool::new(false);
+        if MONTHLY_BUSY.swap(true, Ordering::SeqCst) {
+            self.notify(proxy, "Monthly PDF report is already running.", true);
+            return;
+        }
         let Ok(exe) = std::env::current_exe() else {
+            MONTHLY_BUSY.store(false, Ordering::SeqCst);
             self.notify(proxy, "Unable to resolve executable path.", true);
             return;
         };
@@ -1294,7 +1308,7 @@ impl AppState {
             cmd.creation_flags(CREATE_NO_WINDOW);
             match cmd.output() {
                 Ok(out) if out.status.success() => {
-                    let _ = send_js(
+                    send_js(
                         &p,
                         "notify",
                         json!({ "msg": "Last month's all-staff PDF generated and sent via wa-bridge!", "is_error": false }),
@@ -1302,20 +1316,21 @@ impl AppState {
                 }
                 Ok(out) => {
                     let err = String::from_utf8_lossy(&out.stderr);
-                    let _ = send_js(
+                    send_js(
                         &p,
                         "notify",
                         json!({ "msg": format!("Monthly PDF send failed: {}", err.trim()), "is_error": true }),
                     );
                 }
                 Err(e) => {
-                    let _ = send_js(
+                    send_js(
                         &p,
                         "notify",
                         json!({ "msg": format!("Monthly PDF launch error: {e}"), "is_error": true }),
                     );
                 }
             }
+            MONTHLY_BUSY.store(false, Ordering::SeqCst);
         });
     }
 
@@ -1452,7 +1467,11 @@ fn validate_and_normalize_config(c: &mut AppConfig) -> std::result::Result<(), S
 }
 
 fn is_valid_hhmm(s: &str) -> bool {
-    if s.len() != 5 || s.as_bytes()[2] != b':' {
+    let b = s.as_bytes();
+    if b.len() != 5 || b[2] != b':' {
+        return false;
+    }
+    if !b[0].is_ascii_digit() || !b[1].is_ascii_digit() || !b[3].is_ascii_digit() || !b[4].is_ascii_digit() {
         return false;
     }
     let (Ok(h), Ok(m)) = (s[..2].parse::<u32>(), s[3..].parse::<u32>()) else {
@@ -1780,7 +1799,7 @@ pub fn run_gui(cfg: AppConfig) -> Result<()> {
                     send_js(&proxy, "bulk_error", json!({ "msg": msg }));
                 }
                 UserEvent::AutoSyncTick => {
-                    if state.cfg.auto_sync_enabled && !state.sync_busy {
+                    if state.cfg.auto_sync_enabled && !state.sync_busy && !state.scan_busy && !state.daily_busy {
                         let interval =
                             Duration::from_secs(state.cfg.auto_sync_interval_sec.max(10) as u64);
                         if state.last_auto_sync.elapsed() >= interval {
