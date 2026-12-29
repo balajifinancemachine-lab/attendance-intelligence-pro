@@ -242,11 +242,11 @@ fn run_monthly_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
 
     match zk::sync_all_sources(cfg) {
         Ok(sum) if !sum.errors.is_empty() => {
-            log::warn!("Daily CLI sync completed with {} error(s): {:?}", sum.errors.len(), sum.errors);
+            log::warn!("Monthly CLI sync completed with {} error(s): {:?}", sum.errors.len(), sum.errors);
         }
         Ok(_) => {}
         Err(e) => {
-            log::warn!("Daily CLI sync failed (using cached data): {:#}", e);
+            log::warn!("Monthly CLI sync failed (using cached data): {:#}", e);
         }
     }
 

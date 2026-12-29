@@ -513,13 +513,18 @@ fn read_zk_bulk(
         }
         if completed {
             let _ = recv_zk_packet(stream);
+        } else {
+            bail!(
+                "Incomplete ZKTeco bulk read for cmd {cmd}: received {} of {sz} bytes",
+                buf.len()
+            );
         }
         return Ok(if buf.len() > 4 { buf[4..].to_vec() } else { Vec::new() });
     }
     if rcmd == 2000 && rp.len() > 4 {
         return Ok(rp[4..].to_vec());
     }
-    Ok(Vec::new())
+    bail!("Unexpected ZKTeco reply code {rcmd} (len={}) for cmd {cmd}", rp.len())
 }
 
 fn sync_device_detailed(
@@ -666,6 +671,15 @@ pub fn sync_all_sources(cfg: &AppConfig) -> Result<SyncSummary> {
     let mut total_logs = 0usize;
     let mut synced_ok = 0usize;
     let mut errors = Vec::new();
+
+    if cfg.source_mode == "biotime" {
+        return Ok(SyncSummary {
+            synced_ok: if total_new > 0 { 1 } else { 0 },
+            total_logs: total_new,
+            total_new,
+            errors,
+        });
+    }
 
     let mut ips: Vec<String> = get_saved_devices()?
         .into_iter()

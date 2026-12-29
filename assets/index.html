@@ -1391,15 +1391,15 @@
           </div>
           <div class="kpi-card amber">
             <div class="kpi-ico">!</div>
-            <div><div class="kpi-val" id="kpi-single">0</div><div class="lbl">Single Punch</div></div>
+            <div><div class="kpi-val" id="kpi-single">0</div><div class="kpi-lbl">Single Punch</div></div>
           </div>
           <div class="kpi-card coral">
             <div class="kpi-ico">&times;</div>
-            <div><div class="kpi-val" id="kpi-absent">0</div><div class="lbl">Absent Days</div></div>
+            <div><div class="kpi-val" id="kpi-absent">0</div><div class="kpi-lbl">Absent Days</div></div>
           </div>
           <div class="kpi-card indigo">
             <div class="kpi-ico">&#9201;</div>
-            <div><div class="kpi-val" id="kpi-hours">0h 00m</div><div class="lbl">Total Work Hours</div></div>
+            <div><div class="kpi-val" id="kpi-hours">0h 00m</div><div class="kpi-lbl">Total Work Hours</div></div>
           </div>
         </div>
 
@@ -2256,7 +2256,7 @@ function validateSettingsForm() {
   }
   const mSchedEl = document.getElementById("s-monthly-time");
   if (mSchedEl && !/^([01]\d|2[0-3]):[0-5]\d$/.test(mSchedEl.value.trim())) {
-    mSchedEl.classList.add("invalid");
+    markInvalid("s-monthly-time", "err-monthly-time");
     ok = false;
   }
 

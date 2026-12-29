@@ -289,7 +289,12 @@ pub fn load_config() -> AppConfig {
         match fs::read_to_string(&path) {
             Ok(content) => match serde_json::from_str::<AppConfig>(&content) {
                 Ok(cfg) => return cfg,
-                Err(e) => log::warn!("Failed to parse {}, using defaults: {}", path.display(), e),
+                Err(e) => {
+                    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
+                    let bak = path.with_extension(format!("corrupt_{ts}.json"));
+                    let _ = fs::rename(&path, &bak);
+                    log::warn!("Corrupt config backed up to {}, using defaults: {}", bak.display(), e);
+                }
             },
             Err(e) => log::warn!("Failed to read {}, using defaults: {}", path.display(), e),
         }

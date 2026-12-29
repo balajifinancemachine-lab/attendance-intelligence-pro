@@ -517,10 +517,19 @@ pub fn export_combined_months_pdf(
 }
 
 fn csv_escape(field: &str) -> String {
-    if field.contains([',', '"', '\r', '\n']) {
-        format!("\"{}\"", field.replace('"', "\"\""))
+    let safe = if field
+        .chars()
+        .next()
+        .is_some_and(|c| matches!(c, '=' | '@' | '\t' | '\r'))
+    {
+        format!("'{field}")
     } else {
         field.to_string()
+    };
+    if safe.contains([',', '"', '\r', '\n']) {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
     }
 }
 
@@ -695,11 +704,16 @@ pub fn generate_daily_single_a4(cfg: &AppConfig, target_date: NaiveDate) -> Resu
         (8.0 * scale).round() as i32,
         img_rgb(NAVY),
     );
-    let daily_title = if cfg.daily_title.trim().is_empty() {
-        "DAILY ATTENDANCE"
-    } else {
-        cfg.daily_title.trim()
-    };
+    let daily_title = truncate_text_pt(
+        Some(&bold_font),
+        if cfg.daily_title.trim().is_empty() {
+            "DAILY ATTENDANCE"
+        } else {
+            cfg.daily_title.trim()
+        },
+        20.0,
+        cw - 32.0,
+    );
     draw_text_baseline(
         &mut img,
         img_rgb(WHITE),
@@ -708,7 +722,7 @@ pub fn generate_daily_single_a4(cfg: &AppConfig, target_date: NaiveDate) -> Resu
         &bold_font,
         20.0,
         scale,
-        daily_title,
+        &daily_title,
     );
     let date_subtitle = format!("Date: {}", target_date.format("%d-%m-%Y (%A)"));
     draw_text_baseline(
@@ -728,7 +742,7 @@ pub fn generate_daily_single_a4(cfg: &AppConfig, target_date: NaiveDate) -> Resu
     let footer_top = 24.0f32;
     let avail_h = (table_top - footer_top - header_h).max(140.0);
     let row_h = (avail_h / (rows.len().max(1) as f32)).min(46.0);
-    let font_sz = (row_h * 0.38).clamp(8.0, 15.5);
+    let font_sz = (row_h * 0.44).min(15.5).max((row_h * 0.68).min(8.0)).max(5.0);
 
     let name_w = cw * 0.44;
     let time_w = (cw - name_w) * 0.5;

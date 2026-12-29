@@ -1308,6 +1308,13 @@ impl AppState {
             self.notify(proxy, "Monthly PDF report is already running.", true);
             return;
         }
+        struct MonthlyReset;
+        impl Drop for MonthlyReset {
+            fn drop(&mut self) {
+                MONTHLY_BUSY.store(false, Ordering::SeqCst);
+            }
+        }
+        let has_phones = self.cfg.whatsapp_phones.iter().any(|s| !s.trim().is_empty());
         let Ok(exe) = std::env::current_exe() else {
             MONTHLY_BUSY.store(false, Ordering::SeqCst);
             self.notify(proxy, "Unable to resolve executable path.", true);
@@ -1315,17 +1322,19 @@ impl AppState {
         };
         let p = proxy.clone();
         std::thread::spawn(move || {
+            let _reset = MonthlyReset;
             let mut cmd = Command::new(&exe);
             cmd.arg("--monthly-report").current_dir(base_dir());
             #[cfg(windows)]
             cmd.creation_flags(CREATE_NO_WINDOW);
             match cmd.output() {
                 Ok(out) if out.status.success() => {
-                    send_js(
-                        &p,
-                        "notify",
-                        json!({ "msg": "Last month's all-staff PDF generated and sent via wa-bridge!", "is_error": false }),
-                    );
+                    let msg = if has_phones {
+                        "Last month's all-staff PDF generated and sent via wa-bridge!"
+                    } else {
+                        "Last month's all-staff PDF generated (no WhatsApp phone numbers configured)."
+                    };
+                    send_js(&p, "notify", json!({ "msg": msg, "is_error": false }));
                 }
                 Ok(out) => {
                     let err = String::from_utf8_lossy(&out.stderr);
@@ -1343,7 +1352,6 @@ impl AppState {
                     );
                 }
             }
-            MONTHLY_BUSY.store(false, Ordering::SeqCst);
         });
     }
 
@@ -1767,6 +1775,8 @@ pub fn run_gui(cfg: AppConfig) -> Result<()> {
                     if let Err(e) = state.refresh_months_and_report() {
                         log::warn!("Failed to refresh report after daily sync: {e}");
                     }
+                    state.emit_devices(&proxy);
+                    state.emit_report(&proxy);
                 }
                 UserEvent::SyncFinished { summary_msg, error } => {
                     state.sync_busy = false;
