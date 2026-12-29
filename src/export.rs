@@ -516,34 +516,18 @@ pub fn export_combined_months_pdf(
     Ok(total_pages)
 }
 
-fn csv_escape(field: &str) -> String {
+fn csv_safe_field(field: &str) -> String {
     let trimmed = field.trim_start();
     let needs_quote = trimmed
         .chars()
         .next()
         .is_some_and(|c| matches!(c, '=' | '+' | '@' | '\t' | '\r' | '\n') || (c == '-' && field != "-"))
         || field.starts_with(['\t', '\r', '\n']);
-    let safe = if needs_quote {
+    if needs_quote {
         format!("'{field}")
     } else {
         field.to_string()
-    };
-    if safe.contains([',', '"', '\r', '\n']) {
-        format!("\"{}\"", safe.replace('"', "\"\""))
-    } else {
-        safe
     }
-}
-
-fn write_csv_row<W: Write>(w: &mut W, fields: &[&str]) -> Result<()> {
-    for (i, f) in fields.iter().enumerate() {
-        if i > 0 {
-            w.write_all(b",")?;
-        }
-        w.write_all(csv_escape(f).as_bytes())?;
-    }
-    w.write_all(b"\r\n")?;
-    Ok(())
 }
 
 pub fn export_employee_csv(report: &MonthlyReportData, dest: &Path) -> Result<usize> {
@@ -554,36 +538,50 @@ pub fn export_employee_csv(report: &MonthlyReportData, dest: &Path) -> Result<us
             report.month
         );
     }
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
 
-    let file = File::create(dest).with_context(|| format!("create {}", dest.display()))?;
-    let mut writer = BufWriter::new(file);
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("create temp CSV in {}", parent.display()))?;
     // UTF-8 BOM for Excel compatibility
-    writer.write_all(&[0xEF, 0xBB, 0xBF])?;
+    tmp.write_all(&[0xEF, 0xBB, 0xBF])?;
 
     let mut rows_written = 0usize;
-    for (idx, emp) in report.employees.iter().enumerate() {
-        if idx > 0 {
-            writer.write_all(b"\r\n")?;
+    {
+        let mut wtr = csv::WriterBuilder::new()
+            .has_headers(false)
+            .terminator(csv::Terminator::CRLF)
+            .from_writer(tmp.as_file_mut());
+        for (idx, emp) in report.employees.iter().enumerate() {
+            if idx > 0 {
+                wtr.write_record(std::iter::empty::<&str>())?;
+            }
+            wtr.write_record([
+                "Employee Code".to_string(),
+                csv_safe_field(&emp.emp_code),
+                "Name".to_string(),
+                csv_safe_field(&emp.name),
+            ])?;
+            wtr.write_record(["Date", "Weekday", "Time In", "Time Out"])?;
+            for day_rec in &emp.days {
+                wtr.write_record([
+                    csv_safe_field(&day_rec.date_str),
+                    csv_safe_field(&day_rec.weekday),
+                    csv_safe_field(&day_rec.time_in),
+                    csv_safe_field(&day_rec.time_out),
+                ])?;
+                rows_written += 1;
+            }
         }
-        write_csv_row(&mut writer, &["Employee Code", &emp.emp_code, "Name", &emp.name])?;
-        write_csv_row(&mut writer, &["Date", "Weekday", "Time In", "Time Out"])?;
-        for day_rec in &emp.days {
-            write_csv_row(
-                &mut writer,
-                &[
-                    &day_rec.date_str,
-                    &day_rec.weekday,
-                    &day_rec.time_in,
-                    &day_rec.time_out,
-                ],
-            )?;
-            rows_written += 1;
-        }
+        wtr.flush()?;
     }
-    writer.flush()?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(dest)
+        .map_err(|pe| pe.error)
+        .with_context(|| format!("finalize CSV {}", dest.display()))?;
     Ok(rows_written)
 }
 
@@ -882,22 +880,20 @@ pub fn generate_daily_single_a4(cfg: &AppConfig, target_date: NaiveDate) -> Resu
         );
     }
 
-    let tmp_jpg = jpg_path.with_extension("jpg.tmp");
-    let out_file = File::create(&tmp_jpg)
-        .with_context(|| format!("create {}", tmp_jpg.display()))?;
-    let mut bw = BufWriter::new(out_file);
-    let quality = cfg.daily_jpg_quality.clamp(50, 100);
-    let encoder = JpegEncoder::new_with_quality(&mut bw, quality);
-    img.write_with_encoder(encoder)
-        .with_context(|| format!("encode JPEG {}", tmp_jpg.display()))?;
-    bw.flush()?;
-    if let Ok(inner) = bw.into_inner() {
-        let _ = inner.sync_all();
+    let tmp = tempfile::NamedTempFile::new_in(&export_dir)
+        .with_context(|| format!("create temp JPEG in {}", export_dir.display()))?;
+    {
+        let mut bw = BufWriter::new(tmp.as_file().try_clone()?);
+        let quality = cfg.daily_jpg_quality.clamp(50, 100);
+        let encoder = JpegEncoder::new_with_quality(&mut bw, quality);
+        img.write_with_encoder(encoder)
+            .with_context(|| format!("encode JPEG {}", jpg_path.display()))?;
+        bw.flush()?;
     }
-    if fs::rename(&tmp_jpg, &jpg_path).is_err() {
-        let _ = fs::copy(&tmp_jpg, &jpg_path);
-        let _ = fs::remove_file(&tmp_jpg);
-    }
+    tmp.as_file().sync_all()?;
+    tmp.persist(&jpg_path)
+        .map_err(|pe| pe.error)
+        .with_context(|| format!("finalize JPEG {}", jpg_path.display()))?;
 
     Ok(jpg_path)
 }

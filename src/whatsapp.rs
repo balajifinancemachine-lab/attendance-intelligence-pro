@@ -1,6 +1,4 @@
 use anyhow::{bail, Context, Result};
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
@@ -44,42 +42,33 @@ fn http_request_on_addr(
     json_body: Option<&str>,
     timeout: Duration,
 ) -> Result<(u16, String)> {
-    let addr: SocketAddr = addr_str
-        .parse()
-        .context("parse wa-bridge socket address")?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
-        .with_context(|| format!("wa-bridge not reachable at http://{addr_str}"))?;
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-
-    let auth_hdr = read_wa_bridge_token()
-        .map(|t| format!("Authorization: Bearer {t}\r\n"))
-        .unwrap_or_default();
-    let body = json_body.unwrap_or("");
-    let req = if json_body.is_some() {
-        format!(
-            "{method} {path} HTTP/1.0\r\nHost: {addr_str}\r\n{auth_hdr}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        )
+    let url = format!("http://{addr_str}{path}");
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(2))
+        .timeout(timeout)
+        .build();
+    let mut req = agent.request(method, &url);
+    if let Some(tok) = read_wa_bridge_token() {
+        req = req.set("Authorization", &format!("Bearer {tok}"));
+    }
+    let result = if let Some(body) = json_body {
+        req.set("Content-Type", "application/json").send_string(body)
     } else {
-        format!("{method} {path} HTTP/1.0\r\nHost: {addr_str}\r\n{auth_hdr}Connection: close\r\n\r\n")
+        req.call()
     };
-    stream.write_all(req.as_bytes())?;
-
-    let mut raw_bytes = Vec::new();
-    stream.take(2 * 1024 * 1024).read_to_end(&mut raw_bytes)?;
-    let raw = String::from_utf8_lossy(&raw_bytes);
-    let (head, resp_body) = raw
-        .split_once("\r\n\r\n")
-        .or_else(|| raw.split_once("\n\n"))
-        .unwrap_or((&raw, ""));
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
-    Ok((status, resp_body.to_string()))
+    match result {
+        Ok(resp) => {
+            let code = resp.status();
+            let text = resp.into_string().unwrap_or_default();
+            Ok((code, text))
+        }
+        Err(ureq::Error::Status(code, resp)) => {
+            let text = resp.into_string().unwrap_or_default();
+            Ok((code, text))
+        }
+        Err(e) => Err(anyhow::anyhow!(e))
+            .with_context(|| format!("wa-bridge not reachable at http://{addr_str}")),
+    }
 }
 
 fn http_request_local(
@@ -221,6 +210,7 @@ pub fn send_via_whatsapp_app(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
 
     #[test]
@@ -234,19 +224,42 @@ mod tests {
     }
 
     #[test]
-    fn test_http_request_on_addr_uses_http10_and_parses_json() {
+    fn test_http_request_on_addr_uses_http11_and_parses_json() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let handle = std::thread::spawn(move || {
             let (mut sock, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 2048];
-            let n = sock.read(&mut buf).unwrap();
-            let req = String::from_utf8_lossy(&buf[..n]);
-            assert!(req.starts_with("POST /accounts/acc1/send HTTP/1.0\r\n"));
+            let mut data = Vec::new();
+            let mut chunk = [0u8; 2048];
+            loop {
+                let n = sock.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                data.extend_from_slice(&chunk[..n]);
+                if let Some(pos) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let hdr = String::from_utf8_lossy(&data[..pos]);
+                    let cl = hdr
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok()).flatten()
+                        })
+                        .unwrap_or(0);
+                    if data.len() >= pos + 4 + cl {
+                        break;
+                    }
+                }
+            }
+            let req = String::from_utf8_lossy(&data);
+            assert!(
+                req.starts_with("POST /accounts/acc1/send HTTP/1.1\r\n"),
+                "expected HTTP/1.1 via ureq, got: {req}"
+            );
             assert!(req.contains("AllStaff_Attendance_2026-11.pdf"));
             let body = r#"{"ok":true}"#;
             let resp = format!(
-                "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
                 body.len()
             );
             sock.write_all(resp.as_bytes()).unwrap();

@@ -9,8 +9,6 @@ use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -433,18 +431,17 @@ pub fn scan_lan_devices_with_hint(
         }
     }
 
-    let next_idx = AtomicUsize::new(0);
-    let found = Mutex::new(Vec::new());
-    let worker_count = 96.min(candidate_ips.len().max(1));
-
-    std::thread::scope(|s| {
-        for _ in 0..worker_count {
-            s.spawn(|| loop {
-                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                if idx >= candidate_ips.len() {
-                    break;
-                }
-                if let Ok(dev) = probe_zk_device(&candidate_ips[idx], port, commkey) {
+    use rayon::prelude::*;
+    let worker_count = 32.min(candidate_ips.len().max(1));
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(worker_count)
+        .build()
+        .context("build LAN scan thread pool")?;
+    let found_vec: Vec<_> = pool.install(|| {
+        candidate_ips
+            .par_iter()
+            .filter_map(|ip| match probe_zk_device(ip, port, commkey) {
+                Ok(dev) => {
                     log::info!(
                         "Discovered ZKTeco device: {} ({}) at {} [{} users, {} logs]",
                         dev.name,
@@ -453,18 +450,17 @@ pub fn scan_lan_devices_with_hint(
                         dev.user_count,
                         dev.log_count
                     );
-                    if let Ok(mut guard) = found.lock() {
-                        guard.push(dev);
-                    }
+                    Some(dev)
                 }
-            });
-        }
+                Err(_) => None,
+            })
+            .collect()
     });
 
     // Deduplicate by serial number (in case reachable over multiple routes/interfaces).
     let mut seen_sn = HashSet::new();
     let mut devices = Vec::new();
-    for dev in found.into_inner().unwrap_or_default() {
+    for dev in found_vec {
         if seen_sn.insert(dev.sn.clone()) {
             devices.push(dev);
         }

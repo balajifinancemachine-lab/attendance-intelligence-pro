@@ -1055,41 +1055,19 @@ impl AppState {
     }
 
     fn cmd_browse_export_dir(&self, proxy: &EventLoopProxy<UserEvent>) {
-        let initial = self.cfg.export_path().to_string_lossy().into_owned();
+        let initial = self.cfg.export_path();
         let proxy = proxy.clone();
         std::thread::spawn(move || {
-            let script = "Add-Type -AssemblyName System.Windows.Forms; \
-                 $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
-                 $d.Description = 'Select Export Directory'; \
-                 if ($env:AR_INITIAL_DIR) { $d.SelectedPath = $env:AR_INITIAL_DIR }; \
-                 if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }";
-            let mut cmd = Command::new("powershell");
-            cmd.args(["-NoProfile", "-STA", "-Command", script])
-                .env("AR_INITIAL_DIR", &initial);
-            #[cfg(windows)]
-            cmd.creation_flags(CREATE_NO_WINDOW);
-            match cmd.output() {
-                Ok(out) if out.status.success() => {
-                    let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if !chosen.is_empty() {
-                        send_js(&proxy, "export_dir_chosen", json!({ "path": chosen }));
-                    }
-                }
-                Ok(out) => {
-                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    if !err.is_empty() {
-                        send_js(
-                            &proxy,
-                            "notify",
-                            json!({ "msg": format!("Folder picker error: {err}"), "is_error": true }),
-                        );
-                    }
-                }
-                Err(e) => send_js(
+            let mut dlg = rfd::FileDialog::new().set_title("Select Export Directory");
+            if initial.is_dir() {
+                dlg = dlg.set_directory(&initial);
+            }
+            if let Some(chosen) = dlg.pick_folder() {
+                send_js(
                     &proxy,
-                    "notify",
-                    json!({ "msg": format!("Folder picker failed: {e}"), "is_error": true }),
-                ),
+                    "export_dir_chosen",
+                    json!({ "path": chosen.to_string_lossy() }),
+                );
             }
         });
     }

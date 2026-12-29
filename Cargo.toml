@@ -25,6 +25,11 @@ chrono = { version = "0.4", features = ["serde"] }
 configparser = "3"
 anyhow = "1"
 log = { version = "0.4", features = ["std"] }
+rfd = "0.15"
+ureq = { version = "2", features = ["json"] }
+csv = "1"
+tempfile = "3"
+rayon = "1.12"
 
 [build-dependencies]
 winres = "0.1"
