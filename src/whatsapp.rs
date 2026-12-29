@@ -113,40 +113,55 @@ pub fn check_wa_bridge_status() -> Result<String> {
                 .count()
         })
         .unwrap_or(0);
-    match pick_connected_bridge_account(&body) {
+    match ordered_connected_bridge_accounts(&body).first() {
         Some(acc) => Ok(format!(
             "wa-bridge ONLINE ({online}/{total} accounts connected; active sender: {acc})."
         )),
         None => bail!(
-            "wa-bridge reachable at http://{WA_BRIDGE_ADDR}, but {online}/{total} accounts connected."
+            "wa-bridge reachable at http://{WA_BRIDGE_ADDR}, but {online}/{total} accounts connected. Add and link a WhatsApp account in WhatsApp Hub."
         ),
     }
 }
 
-fn pick_connected_bridge_account(metrics_json: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(metrics_json).ok()?;
-    let accounts = v.get("accounts")?.as_array()?;
-    let mut first_connected: Option<String> = None;
-    for acc in accounts {
-        let connected = acc
-            .get("connected")
-            .and_then(|b| b.as_bool())
-            .unwrap_or(false);
-        let id = acc
-            .get("acc_id")
-            .and_then(|s| s.as_str())
-            .unwrap_or("")
-            .trim();
-        if connected && !id.is_empty() {
-            if id == "acc1" {
-                return Some(id.to_string());
-            }
-            if first_connected.is_none() {
-                first_connected = Some(id.to_string());
-            }
-        }
+fn ordered_connected_bridge_accounts(metrics_json: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(metrics_json) else {
+        return Vec::new();
+    };
+    let Some(accounts) = v.get("accounts").and_then(|a| a.as_array()) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<String> = accounts
+        .iter()
+        .filter_map(|acc| {
+            let connected = acc
+                .get("connected")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(false);
+            let id = acc
+                .get("acc_id")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .trim();
+            (connected && !id.is_empty()).then(|| id.to_string())
+        })
+        .collect();
+    ids.sort();
+    if let Some(pos) = ids.iter().position(|id| id == "acc1") {
+        let primary = ids.remove(pos);
+        ids.insert(0, primary);
     }
-    first_connected
+    ids
+}
+
+fn is_non_retryable_bridge_error(cat: &str, err: &str) -> bool {
+    let c = cat.trim().to_ascii_uppercase();
+    if c == "INVALID_NUMBER" || c == "MEDIA_ERROR" || c == "BAD_REQUEST" {
+        return true;
+    }
+    let e = err.to_ascii_lowercase();
+    e.contains("not registered on whatsapp")
+        || e.contains("outside allowed directories")
+        || e.contains("invalid phone")
 }
 
 fn send_via_wa_bridge(
@@ -158,11 +173,12 @@ fn send_via_wa_bridge(
     if m_status != 200 {
         bail!("wa-bridge /metrics returned HTTP {m_status}");
     }
-    let acc_id = pick_connected_bridge_account(&m_body).ok_or_else(|| {
-        anyhow::anyhow!("wa-bridge is running, but no WhatsApp account is currently connected")
-    })?;
+    let candidates = ordered_connected_bridge_accounts(&m_body);
+    if candidates.is_empty() {
+        bail!("wa-bridge is running, but no WhatsApp account is currently connected");
+    }
 
-    let send_one = |msg: &str, img: Option<&Path>| -> Result<()> {
+    let send_one = |msg: &str, img: Option<&Path>| -> Result<String> {
         let mut payload = serde_json::Map::new();
         payload.insert("phone".to_string(), serde_json::json!(phone));
         payload.insert("message".to_string(), serde_json::json!(msg));
@@ -174,31 +190,44 @@ fn send_via_wa_bridge(
             );
         }
         let body = serde_json::to_string(&payload)?;
-        let route = format!("/accounts/{acc_id}/send");
-        let (code, resp) = http_request_local("POST", &route, Some(&body), Duration::from_secs(60))?;
-        let parsed: serde_json::Value = serde_json::from_str(&resp).unwrap_or_default();
-        let ok = parsed.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
-        if code == 200 && ok {
-            Ok(())
-        } else {
+        let mut last_err = String::new();
+        for acc_id in &candidates {
+            let route = format!("/accounts/{acc_id}/send");
+            let (code, resp) =
+                http_request_local("POST", &route, Some(&body), Duration::from_secs(60))?;
+            let parsed: serde_json::Value = serde_json::from_str(&resp).unwrap_or_default();
+            let ok = parsed.get("ok").and_then(|b| b.as_bool()).unwrap_or(false);
+            if code == 200 && ok {
+                return Ok(acc_id.clone());
+            }
+            let cat = parsed
+                .get("error_category")
+                .and_then(|s| s.as_str())
+                .unwrap_or("");
             let err = parsed
                 .get("error")
                 .and_then(|s| s.as_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&resp);
-            bail!("wa-bridge ({acc_id}) send failed (HTTP {code}): {err}");
+            last_err = format!("wa-bridge ({acc_id}) send failed (HTTP {code}): {err}");
+            if is_non_retryable_bridge_error(cat, err) {
+                bail!("{last_err}");
+            }
+            log::warn!("{last_err}; trying next connected account if available");
         }
+        bail!("{last_err}");
     };
 
     if attachment_paths.is_empty() {
-        send_one(caption, None)?;
+        send_one(caption, None)
     } else {
+        let mut used_acc = String::new();
         for (idx, &fpath) in attachment_paths.iter().enumerate() {
             let msg = if idx == 0 { caption } else { "" };
-            send_one(msg, Some(fpath))?;
+            used_acc = send_one(msg, Some(fpath))?;
         }
+        Ok(used_acc)
     }
-    Ok(acc_id)
 }
 
 pub fn send_via_whatsapp_app(
@@ -227,13 +256,19 @@ mod tests {
     use std::net::TcpListener;
 
     #[test]
-    fn test_pick_connected_bridge_account() {
-        let j = r#"{"accounts":[{"acc_id":"acc2","connected":true},{"acc_id":"acc1","connected":true}]}"#;
-        assert_eq!(pick_connected_bridge_account(j).as_deref(), Some("acc1"));
+    fn test_ordered_connected_bridge_accounts_and_error_classification() {
+        let j = r#"{"accounts":[{"acc_id":"acc3","connected":true},{"acc_id":"acc2","connected":true},{"acc_id":"acc1","connected":true},{"acc_id":"acc4","connected":false}]}"#;
+        assert_eq!(
+            ordered_connected_bridge_accounts(j),
+            vec!["acc1", "acc2", "acc3"]
+        );
         let j2 = r#"{"accounts":[{"acc_id":"acc1","connected":false},{"acc_id":"acc3","connected":true}]}"#;
-        assert_eq!(pick_connected_bridge_account(j2).as_deref(), Some("acc3"));
+        assert_eq!(ordered_connected_bridge_accounts(j2), vec!["acc3"]);
         let j3 = r#"{"accounts":[{"acc_id":"acc1","connected":false}]}"#;
-        assert_eq!(pick_connected_bridge_account(j3), None);
+        assert!(ordered_connected_bridge_accounts(j3).is_empty());
+        assert!(is_non_retryable_bridge_error("MEDIA_ERROR", "anything"));
+        assert!(is_non_retryable_bridge_error("", "Media path is outside allowed directories"));
+        assert!(!is_non_retryable_bridge_error("QR_REQUIRED", "session logged out"));
     }
 
     #[test]
