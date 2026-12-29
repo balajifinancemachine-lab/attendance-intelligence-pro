@@ -47,8 +47,27 @@ struct Cli {
     no_send: bool,
 }
 
+fn rotate_log_if_needed(path: &std::path::Path, max_bytes: u64, backup_count: usize) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    if meta.len() < max_bytes || backup_count == 0 {
+        return;
+    }
+    for i in (1..backup_count).rev() {
+        let from = path.with_extension(format!("log.{i}"));
+        let to = path.with_extension(format!("log.{}", i + 1));
+        if from.exists() {
+            let _ = std::fs::rename(&from, &to);
+        }
+    }
+    let first = path.with_extension("log.1");
+    let _ = std::fs::rename(path, first);
+}
+
 fn init_file_logger(path: PathBuf, max_bytes: u64, backup_count: usize) {
-    use flexi_logger::{Cleanup, Criterion, FileSpec, Logger, Naming};
+    use flexi_logger::{FileSpec, Logger};
+    rotate_log_if_needed(&path, max_bytes, backup_count);
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -70,11 +89,6 @@ fn init_file_logger(path: PathBuf, max_bytes: u64, backup_count: usize) {
         .and_then(|l| {
             l.log_to_file(spec)
                 .append()
-                .rotate(
-                    Criterion::Size(max_bytes),
-                    Naming::Numbers,
-                    Cleanup::KeepLogFiles(backup_count),
-                )
                 .format(|w, now, record| {
                     write!(
                         w,
