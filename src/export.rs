@@ -431,6 +431,7 @@ pub fn export_combined_months_pdf(
     cfg: &AppConfig,
     months: &[(i32, u32)],
     dest: &Path,
+    emp_codes_filter: Option<&std::collections::HashSet<String>>,
 ) -> Result<usize> {
     if months.is_empty() {
         bail!("No months selected for combined PDF export.");
@@ -443,8 +444,13 @@ pub fn export_combined_months_pdf(
 
     let mut pages_plan: Vec<(&MonthlyReportData, &EmployeeReport, usize, usize)> = Vec::new();
     for report in &reports {
-        let total_emps = report.employees.len();
-        for (idx, emp) in report.employees.iter().enumerate() {
+        let filtered: Vec<&EmployeeReport> = report
+            .employees
+            .iter()
+            .filter(|e| emp_codes_filter.is_none_or(|set| set.contains(&e.emp_code)))
+            .collect();
+        let total_emps = filtered.len();
+        for (idx, emp) in filtered.into_iter().enumerate() {
             pages_plan.push((report, emp, idx + 1, total_emps));
         }
     }
@@ -459,10 +465,14 @@ pub fn export_combined_months_pdf(
 
     let first = &reports[0];
     let last = &reports[reports.len() - 1];
-    let title = format!(
-        "{} - Bulk {}-{:02} to {}-{:02}",
-        cfg.app_title, first.year, first.month, last.year, last.month
-    );
+    let title = if reports.len() == 1 {
+        format!("{} - {}-{:02}", cfg.app_title, first.year, first.month)
+    } else {
+        format!(
+            "{} - Bulk {}-{:02} to {}-{:02}",
+            cfg.app_title, first.year, first.month, last.year, last.month
+        )
+    };
     let (doc, first_page, first_layer) =
         PdfDocument::new(&title, pt(PAGE_W_PT), pt(PAGE_H_PT), "Layer 1");
     let font_bytes = load_windows_arial_bytes();

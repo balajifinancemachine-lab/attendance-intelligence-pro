@@ -255,7 +255,7 @@ fn run_monthly_cli(cli: &Cli, cfg: &config::AppConfig) -> ExitCode {
         .export_path()
         .join(format!("AllStaff_Attendance_{month_key}.pdf"));
 
-    match export::export_combined_months_pdf(cfg, &[(year, month)], &pdf_path) {
+    match export::export_combined_months_pdf(cfg, &[(year, month)], &pdf_path, None) {
         Ok(pages) => {
             log::info!(
                 "Generated monthly all-staff PDF {} ({} page(s))",

@@ -35,6 +35,7 @@ const APP_ICON_BYTES: &[u8] = include_bytes!("../assets/app.ico");
 
 enum UserEvent {
     IpcCommand(String),
+    RefreshAfterDailySync,
     Js {
         ev_type: &'static str,
         payload: Value,
@@ -245,7 +246,12 @@ impl AppState {
     }
 
     fn cmd_select_month(&mut self, msg: &Value, proxy: &EventLoopProxy<UserEvent>) {
-        let Some(year) = msg.get("year").and_then(Value::as_i64).map(|v| v as i32) else {
+        let Some(year) = msg
+            .get("year")
+            .and_then(Value::as_i64)
+            .filter(|&y| (2000..=2100).contains(&y))
+            .map(|v| v as i32)
+        else {
             self.notify(proxy, "Invalid year selected.", true);
             return;
         };
@@ -272,7 +278,12 @@ impl AppState {
     }
 
     fn cmd_fetch_raw_punches(&self, msg: &Value, proxy: &EventLoopProxy<UserEvent>) {
-        let Some(year) = msg.get("year").and_then(Value::as_i64).map(|v| v as i32) else {
+        let Some(year) = msg
+            .get("year")
+            .and_then(Value::as_i64)
+            .filter(|&y| (2000..=2100).contains(&y))
+            .map(|v| v as i32)
+        else {
             send_js(
                 proxy,
                 "raw_punches_loaded",
@@ -641,10 +652,10 @@ impl AppState {
                 arr.iter()
                     .filter_map(|item| {
                         let pair = item.as_array()?;
-                        let y = pair.first()?.as_i64()? as i32;
+                        let y = pair.first()?.as_i64()?;
                         let m = pair.get(1)?.as_u64()? as u32;
-                        if (1..=12).contains(&m) {
-                            Some((y, m))
+                        if (2000..=2100).contains(&y) && (1..=12).contains(&m) {
+                            Some((y as i32, m))
                         } else {
                             None
                         }
@@ -710,7 +721,7 @@ impl AppState {
                         "msg": format!("Generating combined {total}-month PDF...")
                     }),
                 );
-                match export_combined_months_pdf(&cfg, &chosen, &dest) {
+                match export_combined_months_pdf(&cfg, &chosen, &dest, emp_codes_filter.as_ref()) {
                     Ok(pages) => {
                         total_pages = pages;
                         generated_files.push(dest);
@@ -877,6 +888,7 @@ impl AppState {
 
         let cfg = self.cfg.clone();
         let existing_jpg = self.last_daily_jpg.clone();
+        let sync_lock = self.sync_lock.clone();
         let proxy = proxy.clone();
 
         std::thread::spawn(move || {
@@ -887,7 +899,11 @@ impl AppState {
                     json!({ "msg": "Syncing easyTimePro & ZKTeco LAN devices...", "is_error": false }),
                 );
                 send_daily_log(&proxy, "Syncing easyTimePro & ZKTeco LAN devices...");
-                match sync_all_sources(&cfg) {
+                let sync_res = {
+                    let _guard = sync_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    sync_all_sources(&cfg)
+                };
+                match sync_res {
                     Ok(s) => {
                         send_daily_log(
                             &proxy,
@@ -896,10 +912,7 @@ impl AppState {
                                 s.synced_ok, s.total_logs, s.total_new
                             ),
                         );
-                        let _ = proxy.send_event(UserEvent::SyncFinished {
-                            summary_msg: None,
-                            error: None,
-                        });
+                        let _ = proxy.send_event(UserEvent::RefreshAfterDailySync);
                     }
                     Err(e) => {
                         send_daily_log(&proxy, &format!("Sync warning: {e}"));
@@ -1747,6 +1760,12 @@ pub fn run_gui(cfg: AppConfig) -> Result<()> {
                         if auto_sync {
                             state.cmd_sync_all(&proxy);
                         }
+                    }
+                }
+                UserEvent::RefreshAfterDailySync => {
+                    state.refresh_devices();
+                    if let Err(e) = state.refresh_months_and_report() {
+                        log::warn!("Failed to refresh report after daily sync: {e}");
                     }
                 }
                 UserEvent::SyncFinished { summary_msg, error } => {

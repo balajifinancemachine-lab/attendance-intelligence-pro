@@ -2254,6 +2254,11 @@ function validateSettingsForm() {
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(sched)) {
     markInvalid("s-sched-time", "err-sched-time"); ok = false;
   }
+  const mSchedEl = document.getElementById("s-monthly-time");
+  if (mSchedEl && !/^([01]\d|2[0-3]):[0-5]\d$/.test(mSchedEl.value.trim())) {
+    mSchedEl.classList.add("invalid");
+    ok = false;
+  }
 
   if (!ok) notify("Please fix the highlighted settings fields.", true, "warn");
   return ok;
@@ -2523,9 +2528,14 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("bulk-all").onclick = () => { document.querySelectorAll("#bulk-months-list input").forEach(c => c.checked = true); updateBulkCount(); };
   document.getElementById("bulk-last3").onclick = () => { document.querySelectorAll("#bulk-months-list input").forEach((c, i) => c.checked = i < 3); updateBulkCount(); };
   document.getElementById("bulk-clear").onclick = () => { document.querySelectorAll("#bulk-months-list input").forEach(c => c.checked = false); updateBulkCount(); };
-  document.getElementById("bulk-cancel").onclick = () => document.getElementById("bulk-modal").classList.remove("open");
+  document.getElementById("bulk-cancel").onclick = () => {
+    if (document.getElementById("bulk-cancel").disabled) return;
+    document.getElementById("bulk-modal").classList.remove("open");
+  };
   document.getElementById("bulk-modal").onclick = (e) => {
-    if (e.target.id === "bulk-modal") document.getElementById("bulk-modal").classList.remove("open");
+    if (e.target.id === "bulk-modal" && !document.getElementById("bulk-cancel").disabled) {
+      document.getElementById("bulk-modal").classList.remove("open");
+    }
   };
   document.getElementById("bulk-start").onclick = () => {
     const months = [...document.querySelectorAll("#bulk-months-list input:checked")].map(c => c.value.split("-").map(Number));
@@ -2624,7 +2634,7 @@ document.addEventListener("DOMContentLoaded", () => {
     } else if (e.key === "Escape") {
       const modal = document.getElementById("bulk-modal");
       if (modal.classList.contains("open")) {
-        modal.classList.remove("open");
+        if (!document.getElementById("bulk-cancel").disabled) modal.classList.remove("open");
       } else if (dd.classList.contains("open")) {
         dd.classList.remove("open");
       } else if (document.getElementById("emp-search").value) {

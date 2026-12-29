@@ -16,6 +16,7 @@ fn pg_connect(cfg: &AppConfig, timeout_secs: u64) -> Result<Client> {
         .dbname(&cfg.pg_dbname)
         .user(&cfg.pg_user)
         .password(&cfg.pg_password)
+        .options("-c statement_timeout=10000")
         .connect_timeout(StdDuration::from_secs(timeout_secs));
     pg_cfg
         .connect(NoTls)
