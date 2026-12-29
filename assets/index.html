@@ -884,6 +884,17 @@
 
   .kpi-val { font-size: 20px; font-weight: 800; color: var(--text); line-height: 1.15; }
   .kpi-lbl { font-size: 11.5px; font-weight: 600; color: var(--muted); margin-top: 2px; }
+  .att-vis-strip {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 14px; padding: 12px 16px; margin-bottom: 14px;
+  }
+  .att-vis-meta { flex: 1; min-width: 220px; }
+  .att-vis-title { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
+  .att-stack { height: 10px; border-radius: 99px; background: var(--bg); overflow: hidden; display: flex; gap: 2px; }
+  .att-seg { height: 100%; transition: width .35s ease; }
+  .att-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 11.5px; color: var(--muted); font-weight: 600; }
+  .att-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
 
   /* Zero-Horizontal-Scroll Tables */
   .table-wrap {
@@ -1403,6 +1414,28 @@
           </div>
         </div>
 
+        <div class="att-vis-strip" id="att-vis-strip">
+          <svg width="56" height="56" viewBox="0 0 56 56" aria-label="Attendance rate ring">
+            <circle cx="28" cy="28" r="22" fill="none" stroke="var(--border)" stroke-width="6"></circle>
+            <circle id="att-ring-arc" cx="28" cy="28" r="22" fill="none" stroke="var(--emerald)" stroke-width="6"
+              stroke-linecap="round" stroke-dasharray="0 138.23" transform="rotate(-90 28 28)"></circle>
+            <text id="att-ring-txt" x="28" y="32" text-anchor="middle" fill="var(--text)" font-size="12" font-weight="800">0%</text>
+          </svg>
+          <div class="att-vis-meta">
+            <div class="att-vis-title">Monthly Attendance Breakdown</div>
+            <div class="att-stack">
+              <div class="att-seg" id="att-seg-comp" style="width:0%;background:var(--emerald);"></div>
+              <div class="att-seg" id="att-seg-single" style="width:0%;background:var(--amber);"></div>
+              <div class="att-seg" id="att-seg-abs" style="width:0%;background:var(--coral);"></div>
+            </div>
+            <div class="att-legend">
+              <span><span class="att-dot" style="background:var(--emerald)"></span>Complete: <span id="att-lg-comp">0</span></span>
+              <span><span class="att-dot" style="background:var(--amber)"></span>1-Punch: <span id="att-lg-single">0</span></span>
+              <span><span class="att-dot" style="background:var(--coral)"></span>Absent: <span id="att-lg-abs">0</span></span>
+            </div>
+          </div>
+        </div>
+
         <div class="table-wrap">
           <table>
             <thead>
@@ -1805,6 +1838,29 @@ function esc(s) {
   return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
 }
 
+function updateAttVisual(comp, single, abs) {
+  const total = comp + single + abs;
+  const pct = (n) => (total > 0 ? Math.round((n / total) * 100) : 0);
+  const rate = pct(comp + single);
+  const circ = 2 * Math.PI * 22;
+  const arc = document.getElementById("att-ring-arc");
+  if (arc) arc.setAttribute("stroke-dasharray", `${((rate / 100) * circ).toFixed(1)} ${circ.toFixed(1)}`);
+  const rt = document.getElementById("att-ring-txt");
+  if (rt) rt.textContent = `${rate}%`;
+  const sc = document.getElementById("att-seg-comp");
+  const ss = document.getElementById("att-seg-single");
+  const sa = document.getElementById("att-seg-abs");
+  if (sc) sc.style.width = `${pct(comp)}%`;
+  if (ss) ss.style.width = `${pct(single)}%`;
+  if (sa) sa.style.width = `${pct(abs)}%`;
+  const lc = document.getElementById("att-lg-comp");
+  const ls = document.getElementById("att-lg-single");
+  const la = document.getElementById("att-lg-abs");
+  if (lc) lc.textContent = `${comp} (${pct(comp)}%)`;
+  if (ls) ls.textContent = `${single} (${pct(single)}%)`;
+  if (la) la.textContent = `${abs} (${pct(abs)}%)`;
+}
+
 function initials(name) {
   const parts = String(name || "?").trim().split(/\s+/).filter(Boolean);
   if (!parts.length) return "?";
@@ -2010,6 +2066,7 @@ function renderPreview() {
     document.getElementById("kpi-single").textContent = "0";
     document.getElementById("kpi-absent").textContent = "0";
     document.getElementById("kpi-hours").textContent = "0h 00m";
+    updateAttVisual(0, 0, 0);
     document.getElementById("prev-source").textContent = "Source: --";
     document.getElementById("prev-page").textContent = "Page 0 of 0";
     tbody.innerHTML = `<tr><td colspan="5">${emptyStateHtml("No attendance records", "Select a month or click Sync All to load records.")}</td></tr>`;
@@ -2035,6 +2092,7 @@ function renderPreview() {
   document.getElementById("kpi-single").textContent = emp.single_punch_days;
   document.getElementById("kpi-absent").textContent = emp.absent_days;
   document.getElementById("kpi-hours").textContent = emp.total_work_str;
+  updateAttVisual(emp.complete_days || 0, emp.single_punch_days || 0, emp.absent_days || 0);
   document.getElementById("prev-source").textContent = `Source: ${rep.source_label}`;
   document.getElementById("prev-page").textContent = `Page ${state.empIdx + 1} of ${state.filtered.length}`;
 
