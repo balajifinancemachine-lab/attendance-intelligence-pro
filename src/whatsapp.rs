@@ -4,11 +4,11 @@ use std::time::Duration;
 
 const WA_BRIDGE_ADDR: &str = "127.0.0.1:8769";
 
-fn read_wa_bridge_token() -> Option<String> {
+fn read_wa_bridge_token() -> Option<zeroize::Zeroizing<String>> {
     if let Ok(tok) = std::env::var("WA_BRIDGE_TOKEN") {
         let t = tok.trim().to_string();
         if !t.is_empty() {
-            return Some(t);
+            return Some(zeroize::Zeroizing::new(t));
         }
     }
     let candidates = [
@@ -28,7 +28,7 @@ fn read_wa_bridge_token() -> Option<String> {
         if let Ok(raw) = std::fs::read_to_string(&cand) {
             let t = raw.trim().to_string();
             if !t.is_empty() {
-                return Some(t);
+                return Some(zeroize::Zeroizing::new(t));
             }
         }
     }

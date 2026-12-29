@@ -257,7 +257,7 @@ impl AppConfig {
         zeroize::Zeroizing::new(self.pg_password.clone())
     }
 
-    pub fn store_pg_password_keyring(&self) {
+    pub fn store_pg_password_keyring(&self) -> bool {
         let user = if self.pg_user.trim().is_empty() {
             "postgres"
         } else {
@@ -265,9 +265,10 @@ impl AppConfig {
         };
         if !self.pg_password.is_empty() {
             if let Ok(entry) = keyring::Entry::new("AttendanceRegisterPro", user) {
-                let _ = entry.set_password(&self.pg_password);
+                return entry.set_password(&self.pg_password).is_ok();
             }
         }
+        false
     }
 
     pub fn seed_pg_from_ini(&mut self) {
@@ -320,7 +321,15 @@ pub fn load_config() -> AppConfig {
     if path.exists() {
         match fs::read_to_string(&path) {
             Ok(content) => match serde_json::from_str::<AppConfig>(&content) {
-                Ok(cfg) => return cfg,
+                Ok(mut cfg) => {
+                    if cfg.pg_password.is_empty() {
+                        let resolved = cfg.resolve_pg_password();
+                        if !resolved.is_empty() {
+                            cfg.pg_password = resolved.to_string();
+                        }
+                    }
+                    return cfg;
+                }
                 Err(e) => {
                     let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
                     let bak = path.with_extension(format!("corrupt_{ts}.json"));
@@ -339,14 +348,18 @@ pub fn load_config() -> AppConfig {
 }
 
 pub fn save_config(cfg: &AppConfig) -> Result<()> {
-    cfg.store_pg_password_keyring();
+    let stored_in_keyring = cfg.store_pg_password_keyring();
+    let mut disk_cfg = cfg.clone();
+    if stored_in_keyring {
+        disk_cfg.pg_password.clear();
+    }
     let path = config_path();
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    let json = serde_json::to_string_pretty(cfg).context("serialize AppConfig")?;
+    let json = serde_json::to_string_pretty(&disk_cfg).context("serialize AppConfig")?;
     let mut tmp = tempfile::NamedTempFile::new_in(parent)
         .with_context(|| format!("create temp config in {}", parent.display()))?;
     std::io::Write::write_all(&mut tmp, json.as_bytes())?;

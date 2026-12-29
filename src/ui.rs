@@ -10,7 +10,7 @@ use crate::zk::{scan_lan_devices_with_hint, sync_all_sources};
 use anyhow::Result;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
-use chrono::{Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
@@ -1182,7 +1182,8 @@ $ErrorActionPreference = 'Stop'
 $act = New-ScheduledTaskAction -Execute $env:AR_TASK_EXE -Argument '--daily-report' -WorkingDirectory $env:AR_TASK_DIR
 $trig = New-ScheduledTaskTrigger -Daily -At $env:AR_TASK_TIME
 $set = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-Register-ScheduledTask -TaskName 'AttendanceDailyWhatsApp1155PM' -Action $act -Trigger $trig -Settings $set -Force | Out-Null
+$prin = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
+Register-ScheduledTask -TaskName 'AttendanceDailyWhatsApp1155PM' -Action $act -Trigger $trig -Settings $set -Principal $prin -Force | Out-Null
 ";
         let exe_path = match std::env::current_exe() {
             Ok(e) => e,
@@ -1244,6 +1245,14 @@ Register-ScheduledTask -TaskName 'AttendanceDailyWhatsApp1155PM' -Action $act -T
         let (hh_s, mm_s) = sched_time.split_once(':').unwrap_or(("06", "00"));
         let hh: u32 = hh_s.parse().unwrap_or(6);
         let mm: u32 = mm_s.parse().unwrap_or(0);
+        let now = Local::now();
+        let (sy, sm) = if now.day() == 1 {
+            (now.year(), now.month())
+        } else if now.month() == 12 {
+            (now.year() + 1, 1)
+        } else {
+            (now.year(), now.month() + 1)
+        };
         let ps_script = format!(
             "$ErrorActionPreference = 'Stop'\n\
              $xml = @\"\n\
@@ -1251,7 +1260,7 @@ Register-ScheduledTask -TaskName 'AttendanceDailyWhatsApp1155PM' -Action $act -T
 <Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
   <Triggers>\n\
     <CalendarTrigger>\n\
-      <StartBoundary>2027-01-01T{hh:02}:{mm:02}:00</StartBoundary>\n\
+      <StartBoundary>{sy:04}-{sm:02}-01T{hh:02}:{mm:02}:00</StartBoundary>\n\
       <Enabled>true</Enabled>\n\
       <ScheduleByMonth>\n\
         <DaysOfMonth><Day>1</Day></DaysOfMonth>\n\
@@ -1259,6 +1268,12 @@ Register-ScheduledTask -TaskName 'AttendanceDailyWhatsApp1155PM' -Action $act -T
       </ScheduleByMonth>\n\
     </CalendarTrigger>\n\
   </Triggers>\n\
+  <Principals>\n\
+    <Principal id=\"Author\">\n\
+      <LogonType>InteractiveToken</LogonType>\n\
+      <RunLevel>HighestAvailable</RunLevel>\n\
+    </Principal>\n\
+  </Principals>\n\
   <Settings>\n\
     <StartWhenAvailable>true</StartWhenAvailable>\n\
     <WakeToRun>true</WakeToRun>\n\
@@ -1280,8 +1295,7 @@ Register-ScheduledTask -TaskName 'AttendanceMonthlyWhatsApp1st6AM' -Xml $xml -Fo
         let mut cmd = Command::new("powershell");
         cmd.args(["-NoProfile", "-NonInteractive", "-Command", &ps_script])
             .env("AR_TASK_EXE", &exe_path)
-            .env("AR_TASK_DIR", base_dir())
-            .env("AR_TASK_TIME", sched_time);
+            .env("AR_TASK_DIR", base_dir());
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
         match cmd.output() {
